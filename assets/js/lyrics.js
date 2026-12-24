@@ -1,7 +1,10 @@
 // Lirik dari LRCLIB: utamakan kandidat dengan timestamp per kata asli
-// (hasWordSync + lyricsfile), durasi harus cocok dengan lagu yang diputar,
-// dan di antara kandidat sejenis pilih yang terdekat ke konsensus timestamp
-// (satu outlier bisa meleset ~0,5 dtk dari semua kandidat lain).
+// (hasWordSync + lyricsfile) yang timestamp-nya selaras dengan konsensus
+// kandidat lain. Metadata durasi LRCLIB sering meleset (mis. word-sync
+// "Out of Touch" tercatat 261 dtk untuk lagu 249,6 dtk padahal timestamp-nya
+// pas), jadi durasi hanya penalti lunak, bukan filter keras. Yang ditolak
+// adalah versi beda nyata: timestamp bergeser sistematis >~1,5 dtk dari
+// konsensus, atau menyimpang progresif seperti versi sped-up.
 // Tanpa word-sync, gerakan kata adalah estimasi sadar frasa — awal baris
 // bisa tepat sementara kata di dalamnya perkiraan. Jangan janjikan nol delay.
 
@@ -109,51 +112,207 @@ function normalizeWordLines(arr) {
 
 // ---------- pemilihan kandidat ----------
 
+function tokenSet(t) {
+  return new Set(normText(t).split(' ').filter(Boolean));
+}
+
+function textSimilarity(a, b) {
+  const A = tokenSet(a);
+  const B = tokenSet(b);
+  if (!A.size || !B.size) return 0;
+  let hit = 0;
+  for (const w of A) if (B.has(w)) hit++;
+  return hit / Math.max(A.size, B.size);
+}
+
+// Record LRCLIB bisa campur versi: lyricsfile bertiming versi album
+// (mis. "Out of Touch" mulai 44,31) sementara syncedLyrics-nya bertiming
+// versi single yang diputar Spotify (mulai 40,37). Bila offset sistematis
+// antara keduanya besar, jangkarkan ulang tiap baris kata ke baris LRC
+// pasangannya: posisi baris mengikuti LRC, phrasing kata di dalam baris
+// tetap timestamp asli relatif terhadap awal barisnya.
+function reanchorWordLines(wordLines, lrcLines) {
+  const wordText = wordLines.filter(l => l.text);
+  const lrcText = lrcLines.filter(l => l.text);
+  if (!wordText.length || !lrcText.length) return wordLines;
+
+  // Pasangkan baris secara monoton berdasarkan kemiripan teks.
+  const pairs = new Map(); // indeks wordText -> indeks lrcText
+  let cursor = 0;
+  wordText.forEach((wl, wi) => {
+    let bestIdx = -1;
+    let bestSim = 0.5;
+    for (let li = cursor; li < Math.min(lrcText.length, cursor + 6); li++) {
+      const sim = textSimilarity(wl.text, lrcText[li].text);
+      if (sim > bestSim) { bestSim = sim; bestIdx = li; }
+    }
+    if (bestIdx >= 0) {
+      pairs.set(wi, bestIdx);
+      cursor = bestIdx + 1;
+    }
+  });
+  if (pairs.size < 3) return wordLines;
+
+  const deltas = [...pairs.entries()].map(([wi, li]) =>
+    lrcText[li].startMs - wordText[wi].startMs);
+  const medianDelta = median(deltas);
+  if (Math.abs(medianDelta) <= 750) return wordLines; // sudah selaras
+
+  return wordLines.map((l) => {
+    const wi = wordText.indexOf(l);
+    const li = wi >= 0 ? pairs.get(wi) : undefined;
+    const delta = li !== undefined
+      ? lrcText[li].startMs - l.startMs
+      : medianDelta;
+    return {
+      ...l,
+      startMs: l.startMs + delta,
+      endMs: l.endMs !== null && l.endMs !== undefined ? l.endMs + delta : null,
+      words: l.words
+        ? l.words.map(w => ({ ...w, startMs: w.startMs + delta }))
+        : null,
+    };
+  }).sort((a, b) => a.startMs - b.startMs);
+}
+
 function candidateLines(c) {
+  const lrc = parseLrc(c.syncedLyrics || '');
   if (c.hasWordSync && c.lyricsfile) {
     const parsed = parseLyricsFile(c.lyricsfile);
-    if (parsed && parsed.some(l => l.words)) return { lines: parsed, wordSync: true };
+    if (parsed && parsed.some(l => l.words)) {
+      return { lines: lrc.length ? reanchorWordLines(parsed, lrc) : parsed, wordSync: true };
+    }
   }
-  const lrc = parseLrc(c.syncedLyrics || '');
   return lrc.length ? { lines: lrc, wordSync: false } : null;
 }
 
 function median(nums) {
   if (!nums.length) return 0;
   const s = [...nums].sort((a, b) => a - b);
-  return s[Math.floor(s.length / 2)];
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+function normText(t) {
+  return String(t).toLowerCase().replace(/[^a-z0-9à-ÿ]+/g, ' ').trim();
 }
 
 // candidates: hasil LRCLIB mentah. durationMs: durasi lagu Spotify.
 // Mengembalikan { lines, wordSync } atau null.
+//
+// Skor = deviasi timestamp ke konsensus + penalti durasi lunak
+//        - bonus word-sync. Metadata durasi bukan filter keras karena
+// sering salah catat; yang menentukan versi lagu yang benar adalah
+// keselarasan timestamp-nya. Kandidat ditolak bila bergeser sistematis
+// >1,5 dtk dari konsensus atau deviasinya menyimpang progresif
+// (tanda versi sped-up/slowed), kecuali bila ia satu-satunya kandidat.
 export function selectCandidate(candidates, durationMs) {
   const durationSec = durationMs ? durationMs / 1000 : null;
   const pool = [];
   for (const c of candidates || []) {
     if (!c || (!c.syncedLyrics && !c.lyricsfile)) continue;
-    // Versi lain (sped up/akustik/live) dengan word-sync tetap lirik yang salah.
-    if (durationSec && c.duration && Math.abs(c.duration - durationSec) > 2) continue;
     const got = candidateLines(c);
     if (!got) continue;
-    pool.push({ ...got, starts: got.lines.filter(l => l.text).map(l => l.startMs) });
+    const textLines = got.lines.filter(l => l.text);
+    if (!textLines.length) continue;
+    pool.push({
+      ...got,
+      duration: c.duration || null,
+      textLines,
+    });
   }
   if (!pool.length) return null;
+  // Salinan identik (LRCLIB penuh duplikat) tidak boleh membobot konsensus.
+  const seenSig = new Set();
+  const deduped = pool.filter((p) => {
+    const sig = (p.wordSync ? 'w' : 'l') + p.textLines.map(l => l.startMs).join(',');
+    if (seenSig.has(sig)) return false;
+    seenSig.add(sig);
+    return true;
+  });
+  pool.length = 0;
+  pool.push(...deduped);
+  if (pool.length === 1) return pool[0];
 
-  const wordPool = pool.filter(p => p.wordSync);
-  const contenders = wordPool.length ? wordPool : pool;
-  if (contenders.length === 1) return contenders[0];
+  // Referensi konsensus dibangun dari kandidat yang metadata durasinya
+  // cocok (±2 dtk) bila ada — mereka hampir pasti versi yang benar.
+  // Bila tidak ada, pakai semua kandidat (median tetap tahan outlier).
+  const trusted = durationSec
+    ? pool.filter(p => !p.duration || Math.abs(p.duration - durationSec) <= 2)
+    : pool;
+  const referencePool = trusted.length ? trusted : pool;
 
-  // Konsensus: median timestamp per indeks baris di antara semua kandidat
-  // sejenis, lalu pilih yang deviasi mediannya terkecil.
-  const maxIdx = Math.min(...contenders.map(p => p.starts.length));
-  const reference = [];
-  for (let i = 0; i < maxIdx; i++) reference.push(median(contenders.map(p => p.starts[i])));
+  // Median timestamp per teks baris (kemunculan ke-n dicocokkan ke-n),
+  // supaya baris ekstra/hilang tidak menggeser pencocokan.
+  const refStarts = new Map();
+  for (const p of referencePool) {
+    const seen = new Map();
+    for (const l of p.textLines) {
+      const key = normText(l.text);
+      const n = seen.get(key) || 0;
+      seen.set(key, n + 1);
+      const mapKey = `${key}#${n}`;
+      if (!refStarts.has(mapKey)) refStarts.set(mapKey, []);
+      refStarts.get(mapKey).push(l.startMs);
+    }
+  }
+  // key teks -> daftar median timestamp tiap kemunculannya
+  const reference = new Map();
+  for (const [k, v] of refStarts) {
+    const key = k.slice(0, k.lastIndexOf('#'));
+    if (!reference.has(key)) reference.set(key, []);
+    reference.get(key).push(median(v));
+  }
+
   let best = null;
-  for (const p of contenders) {
-    const devs = [];
-    for (let i = 0; i < maxIdx; i++) devs.push(Math.abs(p.starts[i] - reference[i]));
-    p.deviation = median(devs);
-    if (!best || p.deviation < best.deviation) best = p;
+  for (const p of pool) {
+    const pairs = []; // { ref, dev } dev bertanda: kandidat - konsensus
+    for (const l of p.textLines) {
+      const occ = reference.get(normText(l.text));
+      if (!occ) continue;
+      // Baris chorus berulang / baris ekstra: cocokkan ke kemunculan
+      // dengan timestamp terdekat, bukan urutan kemunculan.
+      let ref = occ[0];
+      for (const o of occ) {
+        if (Math.abs(l.startMs - o) < Math.abs(l.startMs - ref)) ref = o;
+      }
+      pairs.push({ ref, dev: l.startMs - ref });
+    }
+    if (!pairs.length) continue;
+    pairs.sort((a, b) => a.ref - b.ref);
+    const deviation = median(pairs.map(x => Math.abs(x.dev)));
+    const shift = median(pairs.map(x => x.dev));
+    // Penyimpangan progresif: deviasi akhir lagu vs awal lagu, hanya dari
+    // pasangan yang selaras (baris ekstra/chorus salah pasang bukan drift).
+    let drift = 0;
+    const aligned = pairs.filter(x => Math.abs(x.dev) <= 2000);
+    if (aligned.length >= 6 && aligned.length >= pairs.length / 2) {
+      const third = Math.floor(aligned.length / 3);
+      drift = median(aligned.slice(-third).map(x => x.dev)) -
+        median(aligned.slice(0, third).map(x => x.dev));
+    }
+    // Versi beda nyata: geser sistematis besar atau skala waktu menyimpang.
+    if (Math.abs(shift) > 1500 || Math.abs(drift) > 1500) continue;
+
+    const durationDiff = durationSec && p.duration
+      ? Math.abs(p.duration - durationSec)
+      : 0;
+    const durationPenalty = Math.min(800, Math.max(0, durationDiff - 2) * 40);
+    // Timestamp kata asli layak menang atas kandidat baris yang sedikit
+    // lebih dekat konsensus; penalti durasi metadata tidak boleh membatalkannya.
+    const wordSyncBonus = p.wordSync ? 900 : 0;
+    p.deviation = deviation;
+    p.score = deviation + durationPenalty - wordSyncBonus;
+    if (!best || p.score < best.score) best = p;
+  }
+  // Semua tertolak (mis. konsensusnya sendiri yang aneh): jangan tampilkan
+  // kosong — ambil kandidat berdurasi terdekat, utamakan word-sync.
+  if (!best) {
+    best = [...pool].sort((a, b) => {
+      const da = durationSec && a.duration ? Math.abs(a.duration - durationSec) : 0;
+      const db = durationSec && b.duration ? Math.abs(b.duration - durationSec) : 0;
+      return (da - (a.wordSync ? 2 : 0)) - (db - (b.wordSync ? 2 : 0));
+    })[0];
   }
   return best;
 }
