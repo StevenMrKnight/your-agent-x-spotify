@@ -1,27 +1,29 @@
 # Your agent x Spotify
 
-Visualizer lirik layar penuh yang mengikuti lagu Spotify yang sedang kamu putar — tipografi kinetik besar, kata yang sedang dinyanyikan menyala mengikuti vokal, enam scene bergantian otomatis, dan tampilannya cuma lirik plus satu tombol play/pause. Tanpa mikrofon, tanpa server, tanpa build step.
+Visualizer lirik layar penuh yang mengikuti lagu Spotify yang sedang kamu putar — tipografi kinetik raksasa gaya brutalism berwarna, kata yang sedang dinyanyikan menyala mengikuti vokal, delapan scene bergantian otomatis dan warnanya berganti tepat pada timing kata & baris, dan tampilannya cuma lirik plus satu tombol play/pause. Tanpa mikrofon, tanpa server, tanpa build step.
 
-![Scene Spotlight Karaoke](docs/screenshots/spotlight.svg)
+![Scene Kata Tunggal](docs/screenshots/tunggal.svg)
 
-| Poster Swiss | Orbit |
+| Dinding Koran ber-stabilo | Terowongan |
 | --- | --- |
-| ![Scene Poster Swiss](docs/screenshots/poster.svg) | ![Scene Orbit](docs/screenshots/orbit.svg) |
+| ![Scene Dinding Koran](docs/screenshots/koran.svg) | ![Scene Terowongan](docs/screenshots/terowongan.svg) |
 
-> Gambar di atas adalah ilustrasi SVG dari scene aslinya. Screenshot PNG hasil render app-nya ada di folder yang sama (`docs/screenshots/*.png`) di salinan lokal project ini.
+> Gambar di atas adalah ilustrasi SVG dari scene aslinya.
 
 ## Scene
 
-Enam scene bergantian otomatis tiap baris lirik:
+Delapan scene brutalism berwarna bergantian otomatis tiap baris lirik — warna bertabrakan memenuhi layar (biru elektrik/kuning neon, magenta, merah, hijau asam, putih), border tebal, bayangan keras, sudut siku. Warna dan scene berganti **snap tepat pada timing** kata dan baris; kata yang ditahan vokal huruf terakhirnya memanjang mengikuti durasi tahan dan highlight-nya tidak loncat duluan ke kata berikutnya.
 
-1. **Spotlight Karaoke** — baris aktif di tengah, kata yang dinyanyikan terisi warna aksen dengan sapuan garis bawah; baris sebelum/sesudah samar.
-2. **Poster Swiss** — kata pertama raksasa rata kiri, sisanya bertumpuk rapi ala poster editorial.
-3. **Orbit** — kata-kata mengelilingi lingkaran yang berputar pelan, kata aktif membesar di tengah.
-4. **Equalizer** — bar ritme prosedural di latar (bukan analisis audio asli), baris masuk bertahap per kata.
-5. **Marquee** — pita teks kecil bergerak berlawanan arah di tepi atas/bawah, baris utama besar di tengah dengan highlight pil.
-6. **Kartu Bertumpuk** — baris sebelum/aktif/sesudah sebagai kartu miring bertumpuk.
+1. **Kata Tunggal** — satu kata raksasa memenuhi layar, berganti per kata yang dinyanyikan; baris lengkapnya di strip bawah.
+2. **Dinding Koran ber-stabilo** — kolom koran putih, kata aktif distabilo warna terang.
+3. **Karaoke Putih** — latar putih, teks hitam raksasa, kata aktif berwarna tegas.
+4. **Huruf Awal raksasa** — huruf pertama kata aktif dalam blok warna raksasa, barisnya di samping.
+5. **Terowongan** — persegi konsentris berwarna, baris lirik dalam blok di tengah.
+6. **Dinding Kata** — baris berulang memenuhi latar, baris aktif dalam blok kontras di tengah.
+7. **Gradien Jatuh bercahaya** — gradien warna jatuh, kata aktif bercahaya.
+8. **Tumpuk bertingkat** — baris sebelum/aktif/sesudah sebagai tingkat blok bergeser dengan bayangan keras.
 
-Saat jeda instrumental panjang (>6 detik), lirik tidak membeku: tampil interlude animasi, lalu baris berikutnya muncul sebagai preview 2 detik sebelum dinyanyikan.
+Saat intro atau jeda instrumental panjang, lirik tidak membeku redup: tampil layar hidup berisi judul lagu, countdown ke baris berikutnya, dan preview barisnya.
 
 ## Cara pakai
 
@@ -58,7 +60,7 @@ Untuk GitHub Pages: aktifkan Pages dari branch `main` di pengaturan repo, lalu d
 ## Cara kerja sinkronisasi (singkat)
 
 - Halaman membaca `currently-playing` dari Spotify Web API tiap ~1 detik, tapi jam liriknya tidak dihitung ulang tiap poll. Posisi diturunkan sekali per perubahan state dari **epoch = timestamp − progress**, lalu berjalan tepat 1.00×. Poll tunggal yang menyimpang diabaikan; seek diterima setelah dua poll sepakat; pause membekukan jam.
-- Lirik dari [LRCLIB](https://lrclib.net). Kandidat harus berdurasi cocok dengan lagu (±2 detik) — versi sped-up/akustik dengan timing presisi tetap lirik yang salah. Di antara kandidat sejenis dipilih yang terdekat ke konsensus timestamp.
+- Lirik dari [LRCLIB](https://lrclib.net), dicari dengan judul persis Spotify **dan** judul bersih + artis utama (lagu berversi sped-up/live/remaster menyimpan liriknya di judul bersih). Kandidat dipilih dari keselarasan timestamp ke konsensus, bukan metadata durasi yang sering salah catat; versi sped-up memakai timing versi asli yang diskalakan ke durasinya bila itu yang ditemukan. Lagu yang hanya punya lirik polos tetap ditampilkan mengikuti durasi, dan hasil pencarian yang gagal tidak di-cache — dicoba ulang otomatis selama lagu masih diputar.
 - Kalau LRCLIB punya **timestamp per kata asli** (`hasWordSync`), highlight kata mengikuti itu persis, termasuk kata yang ditahan lama. Kalau hanya per baris, gerakan kata di dalam baris adalah estimasi sadar frasa (awal frasa cepat, napas setelah koma, kata terakhir ditahan) — awal baris bisa tepat sementara kata di dalamnya perkiraan. Itu batas datanya, bukan janji nol delay.
 - Identitas lagu adalah URI Spotify: ganti lagu membersihkan lirik lama seketika, respons lirik yang datang terlambat untuk lagu yang sudah dilewati dibuang, dan lagu tanpa lirik sinkron menampilkan keadaan kosong yang jujur, bukan lirik lagu sebelumnya.
 
@@ -68,12 +70,12 @@ Detail keputusan dan alasannya ada di [CLAUDE.md](CLAUDE.md) — file itu juga b
 
 ```
 index.html                  halaman + layar setup awal
-assets/css/style.css        tema Doom (hitam/putih/aksen hijau), enam scene
+assets/css/style.css        brutalism berwarna, delapan scene
 assets/js/app.js            orkestrasi: polling, render loop, kalibrasi
 assets/js/spotify.js        auth PKCE + Spotify Web API
 assets/js/sync.js           jam epoch + kalibrasi (murni, teruji)
 assets/js/lyrics.js         LRCLIB: parse, pilih kandidat, timing kata
-assets/js/scenes.js         render enam scene + interlude
+assets/js/scenes.js         render delapan scene + interlude hidup
 tests/run-tests.mjs         uji logika: node tests/run-tests.mjs
 docs/screenshots/           ilustrasi scene untuk README
 ```
