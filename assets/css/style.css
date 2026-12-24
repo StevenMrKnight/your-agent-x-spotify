@@ -1,7 +1,8 @@
 /* Your agent x Spotify — brutalism berwarna gaya kinetic-typography:
    warna bertabrakan memenuhi layar, border tebal, bayangan keras
-   tanpa blur, sudut siku, gerakan snap tegas. Warna/scene berganti
-   tepat pada timing kata & baris. */
+   tanpa blur, sudut siku. Warna/scene berganti tepat pada timing kata
+   & baris, perpindahannya menyilang halus: kata ~240 ms, latar
+   ~280 ms, scene ~300 ms. Tanpa langkah kasar, tanpa strobo. */
 :root {
   --bg: #0018d8;
   --ink: #ffe600;
@@ -24,6 +25,12 @@ body {
 }
 
 #stage { position: fixed; inset: 0; overflow: hidden; }
+/* Progres isian kata bisa ditransisikan meluncur di browser pendukung. */
+@property --wp {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
 .scene {
   position: absolute;
   inset: 0;
@@ -35,12 +42,21 @@ body {
   text-align: center;
   background: var(--bg);
   color: var(--ink);
-  /* Masuk scene: snap tegas, bukan melayang lembut. */
-  animation: scene-snap 0.12s steps(2, end) both;
+  /* Masuk scene: crossfade ~300 ms; latar berganti warna ~280 ms. */
+  animation: scene-in 0.3s ease both;
+  transition: background-color 0.28s ease, color 0.28s ease;
 }
-@keyframes scene-snap {
-  from { transform: translate(0.6vmin, 0.6vmin); }
-  to { transform: none; }
+.scene-leaving {
+  animation: scene-out 0.3s ease both;
+  pointer-events: none;
+}
+@keyframes scene-in {
+  from { opacity: 0; transform: translateY(0.8vmin); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes scene-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 
 .main-line {
@@ -54,11 +70,20 @@ body {
 .word {
   color: var(--soft);
   position: relative;
+  display: inline-block;
   white-space: nowrap;
-  /* Tanpa transisi warna: pergantian snap pada timing kata. */
+  /* Pergantian kata menyilang halus ~240 ms di semua scene:
+     kata lama memudar keluar, kata baru masuk easing. */
+  transition: color 0.24s ease, background-color 0.24s ease,
+    opacity 0.24s ease, transform 0.24s ease, --wp 0.12s linear;
 }
 .word.sung { color: var(--ink); }
-.word.active { color: var(--word-accent, var(--accent)); }
+.word.active {
+  color: var(--word-accent, var(--accent));
+  opacity: 1;
+  transform: translateY(-0.015em);
+}
+.word.leaving { opacity: 0.82; transform: translateY(0.01em); }
 .word.active::after {
   content: "";
   position: absolute;
@@ -86,6 +111,7 @@ body {
 
 /* 1. Kata Tunggal raksasa */
 .tunggal-word {
+  position: relative;
   font-weight: 900;
   line-height: 0.95;
   text-transform: uppercase;
@@ -93,9 +119,30 @@ body {
   max-width: 92vw;
   overflow-wrap: break-word;
   text-shadow: 0.045em 0.045em 0 var(--alt);
+  transition: color 0.28s ease;
 }
 .tunggal-word.pending { color: var(--soft); text-shadow: none; }
-.tunggal-inner { position: relative; white-space: nowrap; }
+.tunggal-inner {
+  position: relative;
+  white-space: nowrap;
+  display: inline-block;
+  animation: word-in 0.24s ease both;
+  transition: --wp 0.12s linear;
+}
+.tunggal-leaving {
+  position: absolute;
+  inset: 0;
+  animation: word-out 0.24s ease both;
+  pointer-events: none;
+}
+@keyframes word-in {
+  from { opacity: 0; transform: translateY(0.06em); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes word-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-0.06em); }
+}
 .tunggal-inner::after {
   content: "";
   position: absolute;
@@ -167,7 +214,9 @@ body {
   box-shadow: 1.6vmin 1.6vmin 0 var(--alt);
   padding: 0 0.08em;
   flex: none;
+  transition: background-color 0.28s ease, color 0.28s ease;
 }
+.inisial-letter.letter-in { animation: word-in 0.24s ease both; }
 .inisial-body {
   font-weight: 900;
   line-height: 1.15;
@@ -193,7 +242,7 @@ body {
 .tunnel-ring {
   position: absolute;
   border: 1.4vmin solid var(--alt);
-  animation: tunnel-step 2.4s steps(6, end) infinite;
+  animation: tunnel-step 2.4s ease-in-out infinite alternate;
 }
 .tunnel-ring:nth-child(1) { width: 96vmin; height: 96vmin; }
 .tunnel-ring:nth-child(2) { width: 80vmin; height: 80vmin; border-color: var(--accent); animation-delay: 0.2s; }
@@ -245,6 +294,7 @@ body {
 /* 7. Gradien Jatuh bercahaya */
 .scene-gradien {
   background: linear-gradient(180deg, var(--alt) 0%, var(--bg) 55%, #0a0a0a 130%);
+  transition: color 0.28s ease;
 }
 .gradien-line { text-shadow: 0.05em 0.05em 0 rgba(0, 0, 0, 0.85); }
 .gradien-word.active {
@@ -325,6 +375,7 @@ body {
   min-height: 16vmin;
   color: var(--accent);
   text-shadow: 0.05em 0.05em 0 rgba(0, 0, 0, 0.8);
+  transition: color 0.28s ease;
 }
 .eq-bars {
   width: min(86vw, 900px);
@@ -341,7 +392,7 @@ body {
   background: var(--accent);
   border-top: 0.5vmin solid var(--ink);
   transform-origin: bottom;
-  animation: eq-bounce 1s steps(5, end) infinite alternate;
+  animation: eq-bounce 1s ease-in-out infinite alternate;
 }
 .eq-bar:nth-child(3n) { background: var(--alt); }
 .eq-bar:nth-child(3n+1) { background: var(--ink); }
@@ -501,5 +552,9 @@ body {
 .setup-card .hint { margin-top: 14px; font-size: 13px; color: #444444; }
 
 @media (prefers-reduced-motion: reduce) {
-  .scene, .eq-bar, .tunnel-ring { animation: none !important; }
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .scene-leaving, .tunggal-leaving { display: none !important; }
 }
