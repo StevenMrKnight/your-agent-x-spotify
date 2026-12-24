@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo/final/logo.svg" alt="ya×s — Your agent x Spotify" width="340"></p>
+
 # Your agent x Spotify
 
 Visualizer lirik layar penuh yang mengikuti lagu Spotify yang sedang kamu putar — tipografi kinetik raksasa gaya brutalism berwarna, kata yang sedang dinyanyikan menyala mengikuti vokal, delapan scene bergantian otomatis dan warnanya berganti tepat pada timing kata & baris, dan tampilannya cuma lirik plus satu tombol play/pause. Tanpa mikrofon, tanpa server, tanpa build step.
