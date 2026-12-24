@@ -1,17 +1,20 @@
-/* Your agent x Spotify — tema Doom: hitam, putih tulang, aksen hijau Doom. */
+/* Your agent x Spotify — brutalism berwarna gaya kinetic-typography:
+   warna bertabrakan memenuhi layar, border tebal, bayangan keras
+   tanpa blur, sudut siku, gerakan snap tegas. Warna/scene berganti
+   tepat pada timing kata & baris. */
 :root {
-  --bg: #070907;
-  --ink: #f2f0e6;
-  --dim: rgba(242, 240, 230, 0.34);
-  --faint: rgba(242, 240, 230, 0.16);
-  --accent: #7ac74f;
-  --accent-deep: #2e5b1e;
-  --card: #10130f;
+  --bg: #0018d8;
+  --ink: #ffe600;
+  --soft: #9db4ff;
+  --accent: #ffe600;
+  --accent-ink: #0018d8;
+  --alt: #ff2e88;
+  --word-accent: #ffe600;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; }
 body {
-  background: radial-gradient(120vmax 90vmax at 50% 38%, #10150e 0%, var(--bg) 62%);
+  background: #0a0a0a;
   color: var(--ink);
   font-family: "Archivo", "Helvetica Neue", Arial, system-ui, sans-serif;
   overflow: hidden;
@@ -20,11 +23,7 @@ body {
   user-select: none;
 }
 
-#stage {
-  position: fixed;
-  inset: 0;
-  overflow: hidden;
-}
+#stage { position: fixed; inset: 0; overflow: hidden; }
 .scene {
   position: absolute;
   inset: 0;
@@ -34,274 +33,414 @@ body {
   justify-content: center;
   padding: 6vh 5vw;
   text-align: center;
-  animation: scene-in 0.45s ease both;
+  background: var(--bg);
+  color: var(--ink);
+  /* Masuk scene: snap tegas, bukan melayang lembut. */
+  animation: scene-snap 0.12s steps(2, end) both;
 }
-@keyframes scene-in {
-  from { opacity: 0; transform: translateY(1.6vmin); }
-  to { opacity: 1; transform: none; }
+@keyframes scene-snap {
+  from { transform: translate(0.6vmin, 0.6vmin); }
+  to { transform: none; }
 }
 
 .main-line {
-  font-weight: 800;
-  line-height: 1.12;
+  font-weight: 900;
+  line-height: 1.08;
   letter-spacing: -0.01em;
   text-transform: uppercase;
   max-width: 90vw;
   overflow-wrap: break-word;
 }
 .word {
-  color: var(--dim);
-  /* Transisi menyilang antar kata ~200ms, bukan potong tiba-tiba. */
-  transition: color 0.2s ease, background-color 0.2s ease, text-shadow 0.2s ease;
+  color: var(--soft);
   position: relative;
   white-space: nowrap;
+  /* Tanpa transisi warna: pergantian snap pada timing kata. */
 }
 .word.sung { color: var(--ink); }
-.word.active { color: var(--accent); }
-/* Kata yang baru ditinggalkan memudar dari aksen ke warna "sung". */
-.word.leaving { color: rgba(122, 199, 79, 0.55); }
-/* Kata ditahan: napas visual halus selama vokal menahannya — glow
-   berdenyut pelan, tanpa membesar menimpa tetangga. */
-.word.active.held {
-  animation: held-breathe 1.6s ease-in-out infinite;
-}
-@keyframes held-breathe {
-  0%, 100% { text-shadow: 0 0 0.12em rgba(122, 199, 79, 0.35); }
-  50% { text-shadow: 0 0 0.34em rgba(122, 199, 79, 0.75); }
-}
+.word.active { color: var(--word-accent, var(--accent)); }
 .word.active::after {
   content: "";
   position: absolute;
   left: 0;
-  bottom: -0.08em;
-  height: 0.07em;
+  bottom: -0.1em;
+  height: 0.09em;
   width: var(--wp, 0%);
-  background: var(--accent);
+  background: var(--word-accent, var(--accent));
 }
-
-/* Spotlight Karaoke */
+/* Huruf terakhir kata ditahan memanjang mengikuti durasi tahan. */
+.held-tail {
+  display: inline-block;
+  transform-origin: left center;
+}
 .context-line {
   font-size: clamp(14px, 3.2vmin, 30px);
-  font-weight: 600;
+  font-weight: 800;
   text-transform: uppercase;
-  color: var(--faint);
+  color: var(--soft);
   max-width: 86vw;
   line-height: 1.3;
 }
 .context-line.prev { margin-bottom: 4vh; }
 .context-line.next { margin-top: 4vh; }
 
-/* Poster Swiss */
-.scene-poster { align-items: flex-start; text-align: left; justify-content: center; }
-.poster-head {
+/* 1. Kata Tunggal raksasa */
+.tunggal-word {
   font-weight: 900;
   line-height: 0.95;
   text-transform: uppercase;
-  letter-spacing: -0.02em;
-  max-width: 90vw;
+  color: var(--word-accent, var(--accent));
+  max-width: 92vw;
   overflow-wrap: break-word;
+  text-shadow: 0.045em 0.045em 0 var(--alt);
 }
-.poster-body {
-  margin-top: 3vh;
-  font-weight: 700;
-  line-height: 1.18;
-  text-transform: uppercase;
-  max-width: 72vw;
-}
-.poster-block {
-  margin-top: 4vh;
-  width: 14vmin;
-  height: 1.6vmin;
-  background: var(--accent);
-}
-
-/* Orbit */
-.orbit-ring {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 0;
-  height: 0;
-  animation: orbit-spin 46s linear infinite;
-}
-@keyframes orbit-spin { to { transform: rotate(360deg); } }
-.orbit-word {
+.tunggal-word.pending { color: var(--soft); text-shadow: none; }
+.tunggal-inner { position: relative; white-space: nowrap; }
+.tunggal-inner::after {
+  content: "";
   position: absolute;
   left: 0;
-  top: 0;
+  bottom: -0.06em;
+  height: 0.07em;
+  width: var(--wp, 0%);
+  background: var(--ink);
+}
+.tunggal-strip {
+  margin-top: 5vh;
+  font-size: clamp(15px, 3.4vmin, 34px);
+  font-weight: 800;
+  text-transform: uppercase;
+  max-width: 90vw;
+  line-height: 1.35;
+  background: var(--ink);
+  color: var(--bg);
+  border: 0.45vmin solid var(--ink);
+  box-shadow: 1vmin 1vmin 0 var(--alt);
+  padding: 1.6vmin 3vmin;
+}
+.strip-word { color: var(--bg); opacity: 0.55; }
+.strip-word.sung { color: var(--bg); opacity: 1; }
+.strip-word.active { color: var(--bg); opacity: 1; background: var(--accent); }
+.strip-word.active::after { display: none; }
+
+/* 2. Dinding Koran ber-stabilo */
+.scene-koran { --bg: #ffffff; --ink: #0a0a0a; --soft: #555555; align-items: stretch; text-align: left; }
+.koran-context {
+  font-size: clamp(13px, 2.8vmin, 28px);
   font-weight: 700;
   text-transform: uppercase;
-  transform-origin: 0 0;
+  color: var(--soft);
+  border-top: 0.5vmin solid var(--ink);
+  padding: 1.4vmin 0;
+  max-width: 90vw;
+  line-height: 1.3;
 }
-.orbit-word.active::after { display: none; }
-.orbit-center {
+.koran-line {
+  border-top: 1.2vmin solid var(--ink);
+  border-bottom: 1.2vmin solid var(--ink);
+  padding: 3vmin 0;
+  margin: 2vh 0;
+  max-width: 90vw;
+}
+.koran-word { color: var(--soft); padding: 0 0.12em; }
+.koran-word.sung { color: var(--ink); }
+.koran-word.active {
+  color: var(--word-accent-ink, #0a0a0a);
+  background: var(--word-accent, var(--accent));
+  box-shadow: 0.35vmin 0.35vmin 0 #0a0a0a;
+}
+.koran-word.active::after { display: none; }
+
+/* 3. Karaoke Putih */
+.scene-karaoke { --bg: #ffffff; --ink: #0a0a0a; --soft: #666666; }
+.scene-karaoke .word.active { color: var(--word-accent, var(--accent)); }
+
+/* 4. Huruf Awal raksasa */
+.scene-inisial { flex-direction: row; gap: 4vw; text-align: left; }
+.inisial-letter {
+  font-size: 62vmin;
   font-weight: 900;
-  text-transform: uppercase;
-  color: var(--accent);
-  line-height: 1;
-  max-width: 80vw;
-  overflow-wrap: break-word;
-  transition: font-size 0.2s ease;
+  line-height: 0.85;
+  color: var(--word-accent-ink, var(--accent-ink));
+  background: var(--word-accent, var(--accent));
+  border: 0.8vmin solid var(--ink);
+  box-shadow: 1.6vmin 1.6vmin 0 var(--alt);
+  padding: 0 0.08em;
+  flex: none;
 }
-.orbit-center.word-swap { animation: word-swap 0.2s ease both; }
-.orbit-center.held { animation: held-breathe 1.6s ease-in-out infinite; }
-@keyframes word-swap {
-  from { opacity: 0.25; }
-  to { opacity: 1; }
+.inisial-body {
+  font-weight: 900;
+  line-height: 1.15;
+  text-transform: uppercase;
+  max-width: 52vw;
+  overflow-wrap: break-word;
+}
+@media (max-width: 640px) {
+  .scene-inisial { flex-direction: column; gap: 3vh; text-align: center; }
+  .inisial-letter { font-size: 38vmin; }
+  .inisial-body { max-width: 90vw; }
 }
 
-/* Equalizer */
-.eq-bars {
+/* 5. Terowongan persegi konsentris */
+.tunnel {
   position: absolute;
-  left: 5vw;
-  right: 5vw;
-  bottom: 8vh;
-  height: 34vh;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.tunnel-ring {
+  position: absolute;
+  border: 1.4vmin solid var(--alt);
+  animation: tunnel-step 2.4s steps(6, end) infinite;
+}
+.tunnel-ring:nth-child(1) { width: 96vmin; height: 96vmin; }
+.tunnel-ring:nth-child(2) { width: 80vmin; height: 80vmin; border-color: var(--accent); animation-delay: 0.2s; }
+.tunnel-ring:nth-child(3) { width: 64vmin; height: 64vmin; animation-delay: 0.4s; }
+.tunnel-ring:nth-child(4) { width: 50vmin; height: 50vmin; border-color: var(--accent); animation-delay: 0.6s; }
+.tunnel-ring:nth-child(5) { width: 38vmin; height: 38vmin; animation-delay: 0.8s; }
+.tunnel-ring:nth-child(6) { width: 28vmin; height: 28vmin; border-color: var(--accent); animation-delay: 1s; }
+@keyframes tunnel-step {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(6deg); }
+}
+.tunnel-line {
+  position: relative;
+  background: var(--bg);
+  border: 0.6vmin solid var(--ink);
+  box-shadow: 1.2vmin 1.2vmin 0 var(--alt);
+  padding: 3vmin 4vmin;
+  max-width: 84vw;
+}
+
+/* 6. Dinding Kata berulang */
+.word-wall {
+  position: absolute;
+  inset: -4vh -2vw;
+  font-size: 7.5vmin;
+  font-weight: 900;
+  line-height: 1.05;
+  text-transform: uppercase;
+  text-align: left;
+  color: var(--soft);
+  opacity: 0.5;
+  overflow: hidden;
+  pointer-events: none;
+}
+.dinding-line {
+  position: relative;
+  background: var(--ink);
+  color: var(--bg);
+  border: 0.6vmin solid var(--ink);
+  box-shadow: 1.2vmin 1.2vmin 0 var(--alt);
+  padding: 3vmin 4vmin;
+  max-width: 86vw;
+}
+.dinding-line .word { color: var(--bg); opacity: 0.55; }
+.dinding-line .word.sung { color: var(--bg); opacity: 1; }
+.dinding-line .word.active { color: var(--bg); opacity: 1; background: var(--accent); }
+.dinding-line .word.active::after { display: none; }
+
+/* 7. Gradien Jatuh bercahaya */
+.scene-gradien {
+  background: linear-gradient(180deg, var(--alt) 0%, var(--bg) 55%, #0a0a0a 130%);
+}
+.gradien-line { text-shadow: 0.05em 0.05em 0 rgba(0, 0, 0, 0.85); }
+.gradien-word.active {
+  color: var(--word-accent, var(--accent));
+  text-shadow: 0 0 0.35em var(--word-accent, var(--accent)), 0.05em 0.05em 0 rgba(0,0,0,0.85);
+}
+
+/* 8. Tumpuk bertingkat */
+.tier-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2.2vh;
+  width: min(90vw, 1100px);
+}
+.tier {
+  border: 0.55vmin solid var(--ink);
+  padding: 2.6vmin 3.6vmin;
+  text-transform: uppercase;
+  line-height: 1.2;
+  overflow-wrap: break-word;
+  text-align: left;
+}
+.tier-prev, .tier-next {
+  font-size: clamp(13px, 2.8vmin, 28px);
+  font-weight: 800;
+  color: var(--soft);
+  background: var(--bg);
+}
+.tier-prev { margin-right: 8vw; box-shadow: 0.9vmin 0.9vmin 0 var(--soft); }
+.tier-next { margin-left: 8vw; box-shadow: 0.9vmin 0.9vmin 0 var(--soft); }
+.tier-active {
+  font-weight: 900;
+  background: var(--ink);
+  color: var(--bg);
+  box-shadow: 1.4vmin 1.4vmin 0 var(--alt);
+}
+.tier-active .word { color: var(--bg); opacity: 0.55; }
+.tier-active .word.sung { color: var(--bg); opacity: 1; }
+.tier-active .word.active { color: var(--bg); opacity: 1; background: var(--accent); }
+.tier-active .word.active::after { display: none; }
+
+/* Interlude/intro hidup: judul, countdown, preview */
+.interlude-tag {
+  font-family: ui-monospace, "Courier New", monospace;
+  font-size: clamp(13px, 2.6vmin, 26px);
+  font-weight: 700;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  background: var(--ink);
+  color: var(--bg);
+  padding: 0.8vmin 2.4vmin;
+  border: 0.45vmin solid var(--ink);
+  box-shadow: 0.8vmin 0.8vmin 0 var(--alt);
+}
+.interlude-title {
+  margin-top: 4vh;
+  font-weight: 900;
+  line-height: 0.98;
+  text-transform: uppercase;
+  max-width: 92vw;
+  overflow-wrap: break-word;
+  text-shadow: 0.045em 0.045em 0 var(--alt);
+}
+.interlude-artist {
+  margin-top: 1.6vh;
+  font-size: clamp(15px, 3.4vmin, 34px);
+  font-weight: 800;
+  text-transform: uppercase;
+  color: var(--soft);
+  max-width: 90vw;
+}
+.interlude-countdown {
+  margin-top: 2vh;
+  font-size: 16vmin;
+  font-weight: 900;
+  line-height: 1;
+  min-height: 16vmin;
+  color: var(--accent);
+  text-shadow: 0.05em 0.05em 0 rgba(0, 0, 0, 0.8);
+}
+.eq-bars {
+  width: min(86vw, 900px);
+  height: 16vh;
   display: flex;
   align-items: flex-end;
   gap: 0.6vw;
-  opacity: 0.5;
   pointer-events: none;
 }
 .eq-bar {
   flex: 1;
   height: 100%;
   min-height: 4%;
-  background: linear-gradient(to top, var(--accent-deep), var(--accent));
+  background: var(--accent);
+  border-top: 0.5vmin solid var(--ink);
   transform-origin: bottom;
-  animation: eq-bounce 1s ease-in-out infinite alternate;
+  animation: eq-bounce 1s steps(5, end) infinite alternate;
 }
+.eq-bar:nth-child(3n) { background: var(--alt); }
+.eq-bar:nth-child(3n+1) { background: var(--ink); }
 @keyframes eq-bounce {
   from { transform: scaleY(0.12); }
   to { transform: scaleY(1); }
 }
-.eq-line { position: relative; z-index: 1; }
-.eq-word { display: inline-block; animation: word-in 0.5s ease both; }
-@keyframes word-in {
-  from { opacity: 0; transform: translateY(0.35em); }
-  to { opacity: 1; transform: none; }
-}
-
-/* Marquee */
-.marquee-ribbon {
-  position: absolute;
-  left: 0;
-  right: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  font-size: clamp(12px, 2.4vmin, 22px);
-  font-weight: 700;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--faint);
-}
-.marquee-ribbon.top { top: 4vh; }
-.marquee-ribbon.bottom { bottom: 4vh; }
-.marquee-track { display: inline-block; animation: marquee-move 22s linear infinite; }
-.marquee-track.reverse { animation-direction: reverse; }
-@keyframes marquee-move {
-  from { transform: translateX(0); }
-  to { transform: translateX(-50%); }
-}
-.pill-word { padding: 0.02em 0.22em; border-radius: 999px; }
-.pill-word.active { background: var(--accent); color: #0a1406; }
-.pill-word.active::after { display: none; }
-
-/* Kartu Bertumpuk */
-.card-stack {
+.interlude-preview {
+  margin-top: 3.5vh;
   display: flex;
   flex-direction: column;
+  gap: 1vmin;
   align-items: center;
-  gap: 2.4vh;
   max-width: 90vw;
 }
-.card {
-  background: var(--card);
-  border: 1px solid rgba(122, 199, 79, 0.25);
-  border-radius: 2.2vmin;
-  padding: 3.2vmin 4.5vmin;
+.interlude-preview-tag {
+  font-family: ui-monospace, "Courier New", monospace;
+  font-size: clamp(11px, 2.2vmin, 20px);
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--soft);
+}
+.interlude-preview-text {
+  font-size: clamp(17px, 4.2vmin, 42px);
+  font-weight: 900;
   text-transform: uppercase;
   line-height: 1.2;
-  max-width: 90vw;
+  background: var(--ink);
+  color: var(--bg);
+  border: 0.5vmin solid var(--ink);
+  box-shadow: 1vmin 1vmin 0 var(--alt);
+  padding: 1.6vmin 3vmin;
+}
+
+/* Pesan keadaan / preview: blok terbaca, bukan redup */
+.message-text {
+  font-size: clamp(18px, 4.4vmin, 44px);
+  font-weight: 900;
+  text-transform: uppercase;
+  line-height: 1.25;
+  max-width: 88vw;
+  background: var(--ink);
+  color: var(--bg);
+  border: 0.55vmin solid var(--ink);
+  box-shadow: 1.2vmin 1.2vmin 0 var(--alt);
+  padding: 2.6vmin 4vmin;
   overflow-wrap: break-word;
 }
-.card-prev, .card-next {
-  font-size: clamp(13px, 2.8vmin, 26px);
-  font-weight: 600;
-  color: var(--faint);
-}
-.card-prev { transform: rotate(-1.6deg); }
-.card-next { transform: rotate(1.4deg); }
-.card-active { font-weight: 800; transform: rotate(-0.4deg); box-shadow: 0 3vmin 8vmin rgba(0,0,0,0.55); }
 
-/* Interlude + pesan */
-.interlude-ring {
-  width: 34vmin;
-  height: 34vmin;
-  border-radius: 50%;
-  border: 0.7vmin dashed rgba(122, 199, 79, 0.55);
-  animation: orbit-spin 18s linear infinite;
-}
-.interlude-bars { height: 22vh; bottom: 12vh; opacity: 0.75; }
-.message-text {
-  font-size: clamp(16px, 3.6vmin, 34px);
-  font-weight: 600;
-  color: var(--dim);
-  max-width: 86vw;
-  line-height: 1.35;
-}
-.scene-message.preview .message-text {
-  color: var(--faint);
-  text-transform: uppercase;
-  font-weight: 700;
-}
-.scene.waiting .word { color: var(--faint); }
-
-/* Tombol play/pause: satu-satunya kontrol, memudar saat idle */
+/* Tombol play/pause: satu-satunya kontrol, kotak brutalist */
 #play-pause {
   position: fixed;
   right: 22px;
   bottom: 22px;
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
-  border: 1px solid rgba(242, 240, 230, 0.35);
-  background: rgba(10, 13, 9, 0.72);
-  color: var(--ink);
-  font-size: 20px;
+  width: 60px;
+  height: 60px;
+  border-radius: 0;
+  border: 4px solid #0a0a0a;
+  background: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: 6px 6px 0 #0a0a0a;
+  font-size: 22px;
+  font-weight: 900;
   cursor: pointer;
   display: none;
   align-items: center;
   justify-content: center;
   opacity: 0;
-  transition: opacity 0.5s ease;
+  transition: opacity 0.4s ease;
   z-index: 10;
 }
 #play-pause.visible { display: flex; }
 #play-pause.show { opacity: 1; }
-#play-pause:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#play-pause:active { transform: translate(3px, 3px); box-shadow: 3px 3px 0 #0a0a0a; }
+#play-pause:focus-visible { outline: 4px solid #ffffff; outline-offset: 3px; }
 
 #toast {
   position: fixed;
   left: 50%;
   bottom: 30px;
-  transform: translateX(-50%) translateY(12px);
-  background: rgba(10, 13, 9, 0.9);
-  border: 1px solid rgba(122, 199, 79, 0.4);
-  color: var(--ink);
-  padding: 10px 18px;
-  border-radius: 999px;
-  font-size: 14px;
+  transform: translateX(-50%);
+  background: #0a0a0a;
+  border: 3px solid var(--accent);
+  box-shadow: 6px 6px 0 rgba(0, 0, 0, 0.7);
+  color: #ffffff;
+  padding: 12px 20px;
+  border-radius: 0;
+  font-size: 15px;
+  font-weight: 700;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.35s ease, transform 0.35s ease;
+  transition: opacity 0.3s ease;
   z-index: 11;
   max-width: 92vw;
   text-align: center;
 }
-#toast.show { opacity: 1; transform: translateX(-50%); }
+#toast.show { opacity: 1; }
 
-/* Layar setup: hanya sebelum terhubung */
+/* Layar setup: hanya sebelum terhubung, tetap brutalist */
 #setup {
   position: fixed;
   inset: 0;
@@ -311,55 +450,56 @@ body {
   padding: 24px;
   z-index: 20;
   overflow-y: auto;
+  background: #0018d8;
 }
 #setup.visible { display: flex; }
 .setup-card {
   max-width: 560px;
   width: 100%;
-  background: rgba(13, 16, 12, 0.92);
-  border: 1px solid rgba(122, 199, 79, 0.3);
-  border-radius: 20px;
+  background: #ffffff;
+  color: #0a0a0a;
+  border: 5px solid #0a0a0a;
+  box-shadow: 12px 12px 0 #ff2e88;
+  border-radius: 0;
   padding: 32px;
   line-height: 1.55;
 }
-.setup-card h1 { font-size: 30px; letter-spacing: -0.01em; margin-bottom: 6px; }
-.setup-card h1 .accent { color: var(--accent); }
-.setup-card p, .setup-card li { color: rgba(242, 240, 230, 0.82); font-size: 15px; }
+.setup-card h1 { font-size: 32px; font-weight: 900; text-transform: uppercase; margin-bottom: 6px; }
+.setup-card h1 .accent { background: #ffe600; padding: 0 6px; }
+.setup-card p, .setup-card li { font-size: 15px; }
 .setup-card ol { margin: 14px 0 14px 20px; }
 .setup-card code {
-  background: rgba(122, 199, 79, 0.14);
+  background: #ffe600;
   padding: 1px 6px;
-  border-radius: 6px;
   font-size: 13px;
   word-break: break-all;
 }
-.setup-card label { display: block; margin: 18px 0 6px; font-weight: 700; font-size: 14px; }
+.setup-card label { display: block; margin: 18px 0 6px; font-weight: 800; font-size: 14px; }
 .setup-card input {
   width: 100%;
   padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid rgba(242, 240, 230, 0.3);
-  background: #0a0d09;
-  color: var(--ink);
+  border-radius: 0;
+  border: 3px solid #0a0a0a;
+  background: #ffffff;
+  color: #0a0a0a;
   font-size: 15px;
 }
 .setup-card button {
   margin-top: 16px;
   width: 100%;
-  padding: 13px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--accent);
-  color: #0a1406;
+  padding: 14px;
+  border: 4px solid #0a0a0a;
+  border-radius: 0;
+  background: #a6ff00;
+  color: #0a0a0a;
+  box-shadow: 6px 6px 0 #0a0a0a;
   font-size: 16px;
-  font-weight: 800;
+  font-weight: 900;
+  text-transform: uppercase;
   cursor: pointer;
 }
-.setup-card .hint { margin-top: 14px; font-size: 13px; color: var(--dim); }
+.setup-card .hint { margin-top: 14px; font-size: 13px; color: #444444; }
 
 @media (prefers-reduced-motion: reduce) {
-  .scene, .eq-bar, .orbit-ring, .interlude-ring, .marquee-track, .eq-word,
-  .word.active.held, .orbit-center.held, .orbit-center.word-swap {
-    animation: none !important;
-  }
+  .scene, .eq-bar, .tunnel-ring { animation: none !important; }
 }
