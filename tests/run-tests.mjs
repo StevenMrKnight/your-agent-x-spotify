@@ -4,8 +4,11 @@ import { SyncClock, CalibrationStore } from '../assets/js/sync.js';
 import {
   parseLrc, parseLyricsFile, selectCandidate, countSyllables,
   distributeWords, prepareLines, lineState, activeWordIndex, wordState,
-  isLongVowelWord, WORD_CROSSFADE_MS,
+  isLongVowelWord, WORD_CROSSFADE_MS, cleanTrackTitle, detectVersion,
+  primaryArtist, searchVariants, plainLyricsToLines, scaleLines,
+  shouldCacheLyrics, lyricsRetryDelayMs, fetchLyrics,
 } from '../assets/js/lyrics.js';
+import { SCENE_NAMES, PALETTES, paletteFor, contrastInk } from '../assets/js/scenes.js';
 
 let passed = 0;
 function check(name, fn) {
@@ -350,6 +353,115 @@ check('fallback: kata akhir frasa & vokal panjang dapat alokasi lebih besar', ()
   const youWord = lines[0].words.find(w => w.text === 'you,');
   assert.ok(youWord.durationMs > 600, `durasi you ${youWord.durationMs}ms`);
   assert.equal(youWord.held, true);
+});
+
+
+// --- Lagu di luar playlist: judul bersih, artis utama, plain, sped-up ---
+check('judul bersih membuang penanda versi', () => {
+  assert.equal(cleanTrackTitle('Dinda - Versi Sped Up'), 'Dinda');
+  assert.equal(cleanTrackTitle('Sweet Dreams (Are Made of This) - 2005 Remaster'),
+    'Sweet Dreams (Are Made of This)');
+  assert.equal(cleanTrackTitle('Lagu (feat. Orang)'), 'Lagu');
+  assert.equal(cleanTrackTitle('Lagu - Live at Jakarta'), 'Lagu');
+  assert.equal(cleanTrackTitle('Disarankan di Bandung'), 'Disarankan di Bandung');
+  assert.equal(detectVersion('Dinda - Versi Sped Up'), 'sped-up');
+  assert.equal(detectVersion('X - 2005 Remaster'), 'remaster');
+  assert.equal(detectVersion('Dinda'), null);
+});
+
+check('artis utama + varian pencarian judul bersih', () => {
+  assert.equal(primaryArtist('Dongker, Jason Ranti'), 'Dongker');
+  assert.equal(primaryArtist('A feat. B'), 'A');
+  const variants = searchVariants({
+    name: 'Dinda - Versi Sped Up', artist: 'MASDO, Orang Lain',
+  });
+  assert.deepEqual(variants[0], { artist: 'MASDO, Orang Lain', title: 'Dinda - Versi Sped Up' });
+  assert.ok(variants.some(v => v.artist === 'MASDO' && v.title === 'Dinda'));
+  // tanpa duplikat
+  assert.equal(new Set(variants.map(v => v.artist + v.title)).size, variants.length);
+});
+
+check('lirik polos tetap ditampilkan mengikuti durasi', () => {
+  const lines = plainLyricsToLines('baris satu\n\nbaris dua\n[Chorus]\nbaris tiga', 180000);
+  assert.equal(lines.length, 3);
+  assert.ok(lines[0].startMs < lines[1].startMs && lines[1].startMs < lines[2].startMs);
+  assert.ok(lines[2].startMs < 180000);
+  const picked = selectCandidate([
+    { id: 1, duration: 180, plainLyrics: 'satu\ndua\ntiga' },
+  ], 180000);
+  assert.equal(picked.plain, true);
+  assert.equal(picked.lines.length, 3);
+});
+
+check('sped-up memakai timing versi asli yang diskalakan', () => {
+  const original = {
+    id: 1, duration: 211, trackName: 'Dinda', hasWordSync: false,
+    syncedLyrics: '[00:15.73] Apa kabar Dinda\n[03:10.00] baris akhir',
+  };
+  const picked = selectCandidate([original], 195000, { version: 'sped-up' });
+  assert.ok(Math.abs(picked.scaled - 195 / 211) < 0.001);
+  assert.equal(picked.lines[0].startMs, Math.round(15730 * 195 / 211));
+  assert.ok(picked.lines[1].startMs < 195000);
+  // lagu versi asli tidak diskalakan
+  const unscaled = selectCandidate([original], 211000, { version: null });
+  assert.equal(unscaled.lines[0].startMs, 15730);
+  assert.equal(unscaled.scaled, undefined);
+  // kandidat yang memang versi sped-up tidak diskalakan dua kali
+  const spedCand = { ...original, duration: 211, trackName: 'Dinda - Versi Sped Up' };
+  const notTwice = selectCandidate([spedCand], 195000, { version: 'sped-up' });
+  assert.equal(notTwice.scaled, undefined);
+  assert.deepEqual(scaleLines([{ startMs: 1000, endMs: 2000, text: 'x', words: [{ text: 'x', startMs: 1000 }] }], 0.5)[0].words[0].startMs, 500);
+});
+
+check('hasil gagal tidak di-cache, jeda coba-ulang melambat', () => {
+  assert.equal(shouldCacheLyrics(null), false);
+  assert.equal(shouldCacheLyrics({ lines: [] }), false);
+  assert.equal(shouldCacheLyrics({ lines: [{ text: 'halo' }] }), true);
+  assert.ok(lyricsRetryDelayMs(0) < lyricsRetryDelayMs(1));
+  assert.ok(lyricsRetryDelayMs(99) <= 60000);
+});
+
+await (async () => {
+  // fetchLyrics mencoba judul bersih + artis utama bila judul persis kosong
+  const urls = [];
+  const fakeFetch = async (url) => {
+    urls.push(decodeURIComponent(url));
+    if (url.includes('track_name=Dinda&') || url.includes('track_name=Dinda%')) {
+      return {
+        ok: true,
+        json: async () => url.includes('/search')
+          ? [{ id: 7, duration: 211, trackName: 'Dinda', hasWordSync: false,
+               syncedLyrics: '[00:15.73] Apa kabar Dinda\n[00:19.16] Lama tak jumpa' }]
+          : { id: 7, duration: 211, trackName: 'Dinda', hasWordSync: false,
+              syncedLyrics: '[00:15.73] Apa kabar Dinda\n[00:19.16] Lama tak jumpa' },
+      };
+    }
+    return { ok: false, json: async () => ({}) };
+  };
+  const picked = await fetchLyrics(
+    { name: 'Dinda - Versi Sped Up', artist: 'MASDO, Orang', durationMs: 195000 },
+    fakeFetch,
+  );
+  assert.ok(urls.some(u => u.includes('track_name=Dinda') && u.includes('artist_name=MASDO')),
+    'mencoba judul bersih + artis utama: ' + urls.join(' | '));
+  assert.ok(picked && picked.lines.length === 2);
+  assert.ok(picked.scaled, 'timing versi asli diskalakan ke durasi sped-up');
+  passed++;
+  console.log('ok - fetchLyrics judul bersih + skala sped-up');
+})();
+
+check('delapan scene brutalism + palet kontras terbaca', () => {
+  assert.equal(SCENE_NAMES.length, 8);
+  assert.deepEqual(SCENE_NAMES, ['tunggal', 'koran', 'karaoke', 'inisial',
+    'terowongan', 'dinding', 'gradien', 'tumpuk']);
+  for (const p of PALETTES) {
+    assert.ok(p.accents.length >= 3);
+    for (const a of p.accents) assert.ok(['#0a0a0a', '#ffffff'].includes(contrastInk(a)));
+  }
+  assert.equal(paletteFor(0, 0), PALETTES[0]);
+  assert.equal(paletteFor(8, 0), PALETTES[0]);
+  assert.equal(contrastInk('#ffe600'), '#0a0a0a');
+  assert.equal(contrastInk('#0018d8'), '#ffffff');
 });
 
 console.log(`\n${passed} uji lulus.`);
