@@ -27,12 +27,15 @@ Saat intro atau jeda instrumental panjang, lirik tidak membeku redup: tampil lay
 
 ## Cara pakai
 
+**Coba langsung:** [victormossdoom.github.io/your-agent-x-spotify](https://victormossdoom.github.io/your-agent-x-spotify/) — tanpa install, tanpa server lokal.
+
 Kamu butuh aplikasi Spotify Developer milikmu sendiri (gratis) supaya halaman ini boleh membaca lagu yang sedang diputar di akunmu. Sekali setup, setelah itu tinggal buka halamannya.
 
 1. Buka [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard), login, lalu **Create app**. Nama dan deskripsi bebas.
 2. Di pengaturan aplikasi, tambahkan **Redirect URI** yang persis sama dengan alamat halaman ini:
    - Jalan lokal: `http://127.0.0.1:5500/` (sesuaikan port server lokalmu; Spotify hanya mengizinkan `127.0.0.1` untuk HTTP, bukan `localhost`)
-   - GitHub Pages: `https://<username>.github.io/your-agent-x-spotify/`
+   - Versi live di atas: `https://victormossdoom.github.io/your-agent-x-spotify/`
+   - GitHub Pages milikmu sendiri: `https://<username>.github.io/your-agent-x-spotify/`
 3. Salin **Client ID** aplikasinya.
 4. Buka halaman visualizer, tempel Client ID, klik **Hubungkan ke Spotify**, setujui izinnya.
 5. Putar lagu di Spotify (device mana pun di akunmu). Lirik muncul mengikuti lagu; ganti lagu, lirik lama langsung diganti lirik lagu baru.
