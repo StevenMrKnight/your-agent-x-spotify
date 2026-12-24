@@ -146,6 +146,96 @@ check('kandidat: outlier timestamp kalah dari konsensus', () => {
   assert.ok(picked.lines[0].startMs >= 81140 && picked.lines[0].startMs <= 81690);
 });
 
+// Kasus asli playlist pengguna (Victor.exe): metadata durasi LRCLIB bisa
+// meleset jauh padahal timestamp selaras — durasi bukan filter keras.
+{
+  const fmt = (ms) => {
+    const m = Math.floor(ms / 60000);
+    const s = ((ms % 60000) / 1000).toFixed(2).padStart(5, '0');
+    return `[${String(m).padStart(2, '0')}:${s}]`;
+  };
+  const lrc = (starts) => starts.map((ms, i) => `${fmt(ms)} baris ${i + 1}`).join('\n');
+  const wordFile = (starts) => 'lines:\n' + starts.map((ms, i) =>
+    `  - text: "baris ${i + 1}"\n    start_ms: ${ms}\n    end_ms: ${ms + 2000}\n    words:\n      - text: "baris"\n        start_ms: ${ms}\n      - text: "${i + 1}"\n        start_ms: ${ms + 800}`,
+  ).join('\n');
+  const lineCand = (id, duration, starts) => ({ id, duration, hasWordSync: false, syncedLyrics: lrc(starts) });
+  const wordCand = (id, duration, starts) => ({
+    id, duration, hasWordSync: true, syncedLyrics: lrc(starts), lyricsfile: wordFile(starts),
+  });
+
+  check('Out of Touch: word-sync metadata 261 dtk diterima untuk lagu 249,6 dtk', () => {
+    const base = [40470, 46000, 52000, 58000, 64000, 70000, 76000, 82000];
+    const wordStarts = base.map(ms => ms - 100); // baris pertama 40.37 vs 40.47
+    const picked = selectCandidate([
+      lineCand(1, 250, base),
+      lineCand(2, 249, base.map(ms => ms + 150)),
+      lineCand(5, 250, base.map(ms => ms - 100)),
+      wordCand(3, 261, wordStarts),
+      wordCand(4, 261, wordStarts.map(ms => ms + 400)),
+    ], 249573);
+    assert.equal(picked.wordSync, true);
+    assert.equal(picked.lines[0].startMs, 40370);
+  });
+
+  check('lyricsfile versi album dijangkarkan ulang ke timeline syncedLyrics', () => {
+    // Seperti record asli Out of Touch: lyricsfile mulai 44,31 (versi 261),
+    // syncedLyrics mulai 40,37 (versi yang diputar).
+    const base = [40370, 43340, 48060, 51660, 56320, 60090];
+    const album = base.map(ms => ms + 3940);
+    const hybrid = {
+      id: 9, duration: 261, hasWordSync: true,
+      syncedLyrics: lrc(base), lyricsfile: wordFile(album),
+    };
+    const picked = selectCandidate([lineCand(1, 250, base.map(ms => ms + 100)), hybrid], 249573);
+    assert.equal(picked.wordSync, true);
+    assert.equal(picked.lines[0].startMs, 40370);
+    // phrasing kata di dalam baris dipertahankan relatif awal baris
+    assert.equal(picked.lines[0].words[1].startMs, 40370 + 800);
+  });
+
+  check('Dinda Sped Up: versi sped-up tetap tertolak walau word-sync', () => {
+    const base = [15730, 19160, 21050, 24750, 31300, 36860, 43000, 49000, 55000, 61000, 67000, 73000];
+    const sped = base.map(ms => Math.round(ms * 0.92)); // menyimpang progresif
+    const picked = selectCandidate([
+      lineCand(1, 211, base),
+      lineCand(2, 212, base.map(ms => ms + 120)),
+      wordCand(3, 195, sped),
+    ], 211000);
+    assert.equal(picked.wordSync, false);
+    assert.equal(picked.lines[0].startMs, 15730);
+  });
+
+  check('Sweet Dreams: tanpa word-sync, pilih terdekat konsensus', () => {
+    const base = [8450, 14000, 20000, 26000, 32000, 38000, 44000, 50000];
+    const shifted = (d) => base.map(ms => ms + d);
+    const picked = selectCandidate([
+      lineCand(1, 217, shifted(-600)), // baris pertama 7.85
+      lineCand(2, 217, shifted(-250)),
+      lineCand(3, 217, shifted(0)),    // konsensus 8.45
+      lineCand(4, 216, shifted(250)),
+      lineCand(5, 217, shifted(540)),  // baris pertama 8.99
+    ], 216933);
+    assert.equal(picked.wordSync, false);
+    assert.equal(picked.lines[0].startMs, 8450);
+  });
+
+  check('Back In Black & Lugu: word-sync durasi cocok tetap terpilih', () => {
+    const base = [10000, 16000, 22000, 28000, 34000, 40000];
+    const bib = selectCandidate([
+      lineCand(1, 256, base),
+      wordCand(2, 256, base.map(ms => ms + 60)),
+      lineCand(3, 255, base.map(ms => ms - 200)),
+    ], 256000);
+    assert.equal(bib.wordSync, true);
+    const lugu = selectCandidate([
+      lineCand(1, 197, base),
+      wordCand(2, 197, base.map(ms => ms - 50)),
+    ], 197000);
+    assert.equal(lugu.wordSync, true);
+    assert.equal(lugu.lines[0].startMs, 9950);
+  });
+}
+
 // --- Fallback sadar frasa ---
 check('suku kata Indonesia/Melayu', () => {
   assert.equal(countSyllables('sentiasa'), 3);
