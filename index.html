@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Your agent x Spotify</title>
+<meta name="description" content="Visualizer lirik kinetic-typography yang tersinkron dengan lagu Spotify yang sedang diputar.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%23070907'/%3E%3Ccircle cx='50' cy='50' r='26' fill='none' stroke='%237ac74f' stroke-width='8'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body>
+<main id="stage" aria-live="off"></main>
+
+<button id="play-pause" type="button" aria-label="Play">▶</button>
+<div id="toast" role="status"></div>
+
+<section id="setup" aria-label="Pengaturan koneksi Spotify">
+  <div class="setup-card">
+    <h1>Your agent <span class="accent">x Spotify</span></h1>
+    <p>Visualizer lirik layar penuh yang mengikuti lagu Spotify-mu. Sekali hubungkan, setelah itu tampilannya hanya lirik dan satu tombol play/pause.</p>
+    <ol>
+      <li>Buka <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener" style="color:var(--accent)">developer.spotify.com/dashboard</a>, buat aplikasi baru (gratis).</li>
+      <li>Di pengaturan aplikasi itu, tambahkan Redirect URI ini persis sama:<br><code id="redirect-uri"></code></li>
+      <li>Salin <strong>Client ID</strong> aplikasinya, tempel di bawah, lalu hubungkan.</li>
+    </ol>
+    <label for="client-id">Spotify Client ID</label>
+    <input id="client-id" type="text" autocomplete="off" spellcheck="false" placeholder="mis. 1a2b3c4d5e6f...">
+    <button id="connect" type="button">Hubungkan ke Spotify</button>
+    <p class="hint">Client ID dan token hanya disimpan di browser perangkat ini (localStorage). Tidak ada server, tidak ada mikrofon, tidak ada yang diunggah ke mana pun. Kontrol play/pause butuh Spotify Premium; membaca lagu yang diputar bisa dengan akun gratis.</p>
+  </div>
+</section>
+
+<script type="module" src="assets/js/app.js"></script>
+</body>
+</html>

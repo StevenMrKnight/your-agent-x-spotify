@@ -1,0 +1,17 @@
+# Rahasia & data lokal — jangan pernah ter-commit
+.env
+.env.*
+*.local
+client-id.txt
+tokens.json
+
+# Sistem / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Screenshot PNG biner tidak ikut snapshot push (hanya UTF-8);
+# ilustrasi SVG di docs/screenshots/ yang tampil di README.
+# Baris ini boleh dihapus kalau push dilakukan lewat git biasa.
+docs/screenshots/*.png
