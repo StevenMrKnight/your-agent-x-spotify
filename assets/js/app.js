@@ -3,8 +3,12 @@
 // Tanpa mikrofon, tanpa listening, tanpa kontrol lain.
 
 import { SyncClock, CalibrationStore } from './sync.js';
-import { fetchLyrics, prepareLines, lineState } from './lyrics.js';
-import { SCENE_NAMES, renderScene, renderInterlude, renderMessage } from './scenes.js';
+import {
+  fetchLyrics, prepareLines, lineState, shouldCacheLyrics, lyricsRetryDelayMs,
+} from './lyrics.js';
+import {
+  SCENE_NAMES, renderScene, renderInterlude, renderMessage, paletteFor,
+} from './scenes.js';
 import {
   beginLogin, handleCallback, isConnected, currentlyPlaying, setPlaying,
   getClientId, setClientId, redirectUri,
@@ -23,7 +27,7 @@ const toastEl = document.getElementById('toast');
 
 const clock = new SyncClock();
 const calibration = new CalibrationStore(localStorage);
-const lyricsCache = new Map(); // uri -> { lines, wordSync } | null
+const lyricsCache = new Map(); // uri -> { lines, wordSync } (hanya hasil berhasil)
 
 let currentTrack = null;
 let currentLines = null;
@@ -35,6 +39,7 @@ let updateScene = () => {};
 let toastTimer = null;
 let idleTimer = null;
 let optimisticPlaying = null;
+let retryTimer = null;
 
 function toast(message, ms = 3200) {
   toastEl.textContent = message;
@@ -96,8 +101,9 @@ function calibrateNow() {
   if (offset !== null) toast('Sinkron disimpan untuk lagu ini');
 }
 
-async function loadLyrics(track) {
+async function loadLyrics(track, attempt = 0) {
   const seq = ++fetchSeq;
+  clearTimeout(retryTimer);
   if (lyricsCache.has(track.uri)) {
     applyLyrics(track, lyricsCache.get(track.uri));
     return;
@@ -105,20 +111,31 @@ async function loadLyrics(track) {
   lyricsStatus = 'loading';
   currentLines = null;
   renderedKey = '';
+  let prepared = null;
   try {
     const result = await fetchLyrics(track);
-    const prepared = result
-      ? { lines: prepareLines(result.lines), wordSync: result.wordSync }
+    prepared = result
+      ? { lines: prepareLines(result.lines), wordSync: result.wordSync, plain: !!result.plain }
       : null;
-    lyricsCache.set(track.uri, prepared);
-    // Respons yang datang terlambat untuk lagu yang sudah dilewati dibuang.
-    if (seq !== fetchSeq || !currentTrack || currentTrack.uri !== track.uri) return;
-    applyLyrics(track, prepared);
   } catch {
-    if (seq !== fetchSeq) return;
-    lyricsStatus = 'missing';
-    renderedKey = '';
+    prepared = null; // jaringan gagal: jangan cache, coba lagi
   }
+  // Respons yang datang terlambat untuk lagu yang sudah dilewati dibuang.
+  if (seq !== fetchSeq || !currentTrack || currentTrack.uri !== track.uri) return;
+  if (shouldCacheLyrics(prepared)) {
+    lyricsCache.set(track.uri, prepared);
+    applyLyrics(track, prepared);
+    return;
+  }
+  // Tidak ditemukan/gagal TIDAK di-cache dan dicoba ulang otomatis
+  // selama lagu ini masih diputar — lirik tidak hilang selamanya
+  // gara-gara satu fetch gagal.
+  lyricsStatus = 'missing';
+  currentLines = null;
+  renderedKey = '';
+  retryTimer = setTimeout(() => {
+    if (currentTrack && currentTrack.uri === track.uri) loadLyrics(track, attempt + 1);
+  }, lyricsRetryDelayMs(attempt));
 }
 
 function applyLyrics(track, prepared) {
@@ -195,19 +212,33 @@ function render(nowMs) {
   const pos = clock.positionMs(nowMs) + offset;
   const state = lineState(currentLines, pos);
 
-  if (state.phase === 'interlude') {
-    const key = 'interlude:' + state.nextIndex;
+  // Intro/interlude/jeda: layar hidup (judul, countdown, preview),
+  // bukan baris redup berkepanjangan.
+  if (state.phase === 'interlude' || state.phase === 'waiting') {
+    const nextIdx = state.phase === 'interlude' ? state.nextIndex : state.index + 1;
+    const nextLine = currentLines[nextIdx] || null;
+    const key = 'interlude:' + currentTrack.uri + ':' + nextIdx;
     if (renderedKey !== key) {
       renderedKey = key;
-      updateScene = renderInterlude(stage);
+      updateScene = renderInterlude(stage, {
+        trackName: currentTrack.name,
+        artist: currentTrack.artist,
+        nextLine,
+        nextStartMs: nextLine ? nextLine.startMs : null,
+        index: nextIdx,
+        seed: sceneSeed,
+      });
     }
+    updateScene(pos);
     return;
   }
   if (state.phase === 'preview') {
-    const key = 'preview:' + state.index;
+    const key = 'preview:' + currentTrack.uri + ':' + state.index;
     if (renderedKey !== key) {
       renderedKey = key;
-      updateScene = renderMessage(stage, currentLines[state.index].text, 'preview');
+      updateScene = renderMessage(stage, currentLines[state.index].text, 'preview', {
+        index: state.index, seed: sceneSeed,
+      });
     }
     return;
   }
@@ -215,19 +246,20 @@ function render(nowMs) {
 
   const idx = state.index;
   const sceneName = SCENE_NAMES[(idx + sceneSeed) % SCENE_NAMES.length];
-  const key = 'line:' + currentTrack.uri + ':' + idx + ':' + sceneName +
-    (state.phase === 'waiting' ? ':waiting' : '');
+  const key = 'line:' + currentTrack.uri + ':' + idx + ':' + sceneName;
   if (renderedKey !== key) {
     renderedKey = key;
+    // Tombol play/pause ikut berganti warna snap bersama scene.
+    const palette = paletteFor(idx, sceneSeed);
+    document.documentElement.style.setProperty('--accent', palette.accent);
+    document.documentElement.style.setProperty('--accent-ink', palette.accentInk);
     updateScene = renderScene(stage, sceneName, {
       line: currentLines[idx],
       prevLine: currentLines[idx - 1] || null,
       nextLine: currentLines[idx + 1] || null,
+      index: idx,
+      seed: sceneSeed,
     });
-    if (state.phase === 'waiting') {
-      const sceneEl = stage.querySelector('.scene');
-      if (sceneEl) sceneEl.classList.add('waiting');
-    }
   }
   updateScene(pos);
 }

@@ -186,6 +186,98 @@ function candidateLines(c) {
   return lrc.length ? { lines: lrc, wordSync: false } : null;
 }
 
+// ---------- judul bersih & artis utama ----------
+// Lagu di luar playlist sering berversi: "Dinda - Versi Sped Up",
+// "Sweet Dreams - 2005 Remaster", "Lagu (feat. X) - Live". LRCLIB
+// menyimpan liriknya di judul bersih + artis utama, jadi pencarian
+// dengan judul persis Spotify sering kosong dan lirik "tidak terbaca".
+const VERSION_PATTERNS = [
+  { version: 'sped-up', re: /\bsped[\s-]?up\b/i },
+  { version: 'slowed', re: /\bslowed\b/i },
+  { version: 'live', re: /\blive\b/i },
+  { version: 'remaster', re: /\bremaster(?:ed)?\b/i },
+  { version: 'acoustic', re: /\b(?:acoustic|akustik)\b/i },
+];
+
+export function detectVersion(title) {
+  const t = String(title || '');
+  for (const v of VERSION_PATTERNS) if (v.re.test(t)) return v.version;
+  return null;
+}
+
+export function cleanTrackTitle(title) {
+  let t = String(title || '').trim();
+  // Buang kurung berisi feat/version/remaster: "(feat. X)", "[Live]".
+  t = t.replace(/\s*[\(\[][^)\]]*(?:feat\.?|ft\.?|sped|slowed|live|remaster|acoustic|akustik|version|versi|edit|mix|radio)[^)\]]*[\)\]]/gi, '');
+  // Buang ekor " - ..." yang menandai versi: " - 2005 Remaster",
+  // " - Versi Sped Up", " - Live at ...", " - Acoustic Version".
+  t = t.replace(/\s+-\s+.*(?:sped[\s-]?up|slowed|live|remaster|acoustic|akustik|versi|version|radio edit|single edit).*$/i, '');
+  t = t.replace(/\s+-\s+\d{4}\s*$/i, '');
+  return t.replace(/\s{2,}/g, ' ').trim() || String(title || '').trim();
+}
+
+// "Dongker, Jason Ranti" -> "Dongker"; "A feat. B" -> "A".
+// Duo bertanda & ("Celine & Nadya") dipertahankan utuh sebagai varian
+// pertama; artis utama hanya varian pencarian tambahan.
+export function primaryArtist(artist) {
+  const a = String(artist || '').trim();
+  const cut = a.split(/\s*(?:,|;|\bfeat\.?\b|\bft\.?\b|\bwith\b|\bx\b)\s*/i)[0];
+  return (cut || a).trim();
+}
+
+// Urutan varian pencarian: persis Spotify dulu, lalu judul bersih +
+// artis utama (yang paling sering ketemu di LRCLIB untuk lagu berversi).
+export function searchVariants(track) {
+  const name = track.name || '';
+  const artist = track.artist || '';
+  const clean = cleanTrackTitle(name);
+  const primary = primaryArtist(artist);
+  const raw = [
+    { artist, title: name },
+    { artist: primary, title: clean },
+    { artist, title: clean },
+    { artist: primary, title: name },
+  ];
+  const seen = new Set();
+  return raw.filter(v => {
+    const key = (v.artist + '|' + v.title).toLowerCase();
+    if (!v.title || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+// Lirik polos tanpa timestamp: tetap tampilkan terbaca, baris dibagi
+// mengikuti durasi lagu (estimasi kasar, lebih baik daripada kosong).
+export function plainLyricsToLines(plain, durationMs) {
+  const texts = String(plain || '')
+    .split(/\r?\n/)
+    .map(s => s.trim())
+    .filter(s => s && !/^\[.*\]$/.test(s));
+  if (!texts.length) return [];
+  const dur = durationMs && durationMs > 10000 ? durationMs : texts.length * 4000;
+  const start = Math.min(4000, dur * 0.03);
+  const span = Math.max(dur * 0.94 - start, texts.length * 1000);
+  return texts.map((text, i) => ({
+    startMs: Math.round(start + (span * i) / texts.length),
+    endMs: null,
+    text,
+    words: null,
+  }));
+}
+
+// Skala timing versi asli ke durasi versi sped-up/slowed yang diputar.
+export function scaleLines(lines, factor) {
+  return (lines || []).map(l => ({
+    ...l,
+    startMs: Math.round(l.startMs * factor),
+    endMs: l.endMs !== null && l.endMs !== undefined ? Math.round(l.endMs * factor) : null,
+    words: l.words
+      ? l.words.map(w => ({ ...w, startMs: Math.round(w.startMs * factor) }))
+      : null,
+  }));
+}
+
 function median(nums) {
   if (!nums.length) return 0;
   const s = [...nums].sort((a, b) => a - b);
@@ -206,11 +298,14 @@ function normText(t) {
 // keselarasan timestamp-nya. Kandidat ditolak bila bergeser sistematis
 // >1,5 dtk dari konsensus atau deviasinya menyimpang progresif
 // (tanda versi sped-up/slowed), kecuali bila ia satu-satunya kandidat.
-export function selectCandidate(candidates, durationMs) {
+export function selectCandidate(candidates, durationMs, opts = {}) {
   const durationSec = durationMs ? durationMs / 1000 : null;
   const pool = [];
+  const plainPool = [];
   for (const c of candidates || []) {
-    if (!c || (!c.syncedLyrics && !c.lyricsfile)) continue;
+    if (!c) continue;
+    if (c.plainLyrics) plainPool.push(c);
+    if (!c.syncedLyrics && !c.lyricsfile) continue;
     const got = candidateLines(c);
     if (!got) continue;
     const textLines = got.lines.filter(l => l.text);
@@ -218,10 +313,21 @@ export function selectCandidate(candidates, durationMs) {
     pool.push({
       ...got,
       duration: c.duration || null,
+      trackName: c.trackName || '',
       textLines,
     });
   }
-  if (!pool.length) return null;
+  if (!pool.length) {
+    // Hanya lirik polos: tampilkan mengikuti durasi, jangan kosong.
+    if (!plainPool.length) return null;
+    const bestPlain = [...plainPool].sort((a, b) => {
+      const da = durationSec && a.duration ? Math.abs(a.duration - durationSec) : 9999;
+      const db = durationSec && b.duration ? Math.abs(b.duration - durationSec) : 9999;
+      return da - db;
+    })[0];
+    const lines = plainLyricsToLines(bestPlain.plainLyrics, durationMs);
+    return lines.length ? { lines, wordSync: false, plain: true } : null;
+  }
   // Salinan identik (LRCLIB penuh duplikat) tidak boleh membobot konsensus.
   const seenSig = new Set();
   const deduped = pool.filter((p) => {
@@ -232,7 +338,25 @@ export function selectCandidate(candidates, durationMs) {
   });
   pool.length = 0;
   pool.push(...deduped);
-  if (pool.length === 1) return pool[0];
+  // Lagu yang diputar versi sped-up/slowed tapi yang ditemukan timing
+  // versi asli: skala semua timestamp ke durasi yang diputar. Kandidat
+  // yang judulnya sendiri menandai versi sama tidak diskalakan, dan
+  // lagu versi asli tidak pernah diskalakan (Dinda asli tetap menolak
+  // kandidat Sped Up-nya lewat aturan drift di bawah).
+  const finish = (picked) => {
+    if (!picked) return picked;
+    const version = opts.version || null;
+    if ((version === 'sped-up' || version === 'slowed') &&
+        picked.duration && durationMs &&
+        !/sped|slowed/i.test(picked.trackName || '')) {
+      const factor = durationMs / (picked.duration * 1000);
+      if (Math.abs(1 - factor) > 0.03 && factor > 0.65 && factor < 1.5) {
+        return { ...picked, lines: scaleLines(picked.lines, factor), scaled: factor };
+      }
+    }
+    return picked;
+  };
+  if (pool.length === 1) return finish(pool[0]);
 
   // Referensi konsensus dibangun dari kandidat yang metadata durasinya
   // cocok (±2 dtk) bila ada — mereka hampir pasti versi yang benar.
@@ -314,31 +438,55 @@ export function selectCandidate(candidates, durationMs) {
       return (da - (a.wordSync ? 2 : 0)) - (db - (b.wordSync ? 2 : 0));
     })[0];
   }
-  return best;
+  return finish(best);
+}
+
+// Hasil gagal/kosong tidak boleh di-cache: lagu yang sama harus dicoba
+// lagi (jaringan putus sesaat tidak boleh membuat lirik hilang selamanya).
+export function shouldCacheLyrics(result) {
+  return !!(result && result.lines && result.lines.some(l => l.text));
+}
+
+// Jeda coba-ulang pencarian lirik yang gagal: cepat dulu, lalu melambat.
+export function lyricsRetryDelayMs(attempt) {
+  return [6000, 15000, 30000, 60000][Math.min(attempt, 3)];
 }
 
 export async function fetchLyrics(track, fetchFn = fetch) {
-  const params = new URLSearchParams({
-    artist_name: track.artist || '',
-    track_name: track.name || '',
-  });
   const headers = { 'User-Agent': 'VictorXSpotify/1.0 (open-source lyric visualizer)' };
   const candidates = [];
   const seen = new Set();
   const add = (c) => {
-    if (c && c.id !== undefined && !seen.has(c.id)) { seen.add(c.id); candidates.push(c); }
-    else if (c && c.id === undefined) candidates.push(c);
+    if (!c) return;
+    if (c.id !== undefined && c.id !== null) {
+      if (seen.has(c.id)) return;
+      seen.add(c.id);
+    }
+    candidates.push(c);
   };
-  try {
-    const dur = Math.round((track.durationMs || 0) / 1000);
-    const res = await fetchFn(`${LRCLIB}/get?${params}&duration=${dur}`, { headers });
-    if (res.ok) add(await res.json());
-  } catch { /* lanjut ke search */ }
-  try {
-    const res = await fetchFn(`${LRCLIB}/search?${params}`, { headers });
-    if (res.ok) for (const c of await res.json()) add(c);
-  } catch { /* pakai yang sudah ada */ }
-  return selectCandidate(candidates, track.durationMs);
+  const version = detectVersion(track.name);
+  const dur = Math.round((track.durationMs || 0) / 1000);
+  // Coba tiap varian (judul persis, lalu judul bersih + artis utama)
+  // sampai dapat kandidat sinkron; pool digabung untuk konsensus.
+  for (const variant of searchVariants(track)) {
+    const params = new URLSearchParams({
+      artist_name: variant.artist,
+      track_name: variant.title,
+    });
+    try {
+      const res = await fetchFn(`${LRCLIB}/get?${params}&duration=${dur}`, { headers });
+      if (res.ok) add(await res.json());
+    } catch { /* lanjut ke search varian ini */ }
+    try {
+      const res = await fetchFn(`${LRCLIB}/search?${params}`, { headers });
+      if (res.ok) for (const c of await res.json()) add(c);
+    } catch { /* pakai yang sudah ada, coba varian berikutnya */ }
+    const picked = selectCandidate(candidates, track.durationMs, { version });
+    // Word-sync sinkron sudah cukup; lirik polos/per-baris masih boleh
+    // ditingkatkan varian berikutnya, jadi lanjut mencari.
+    if (picked && picked.wordSync) return picked;
+  }
+  return selectCandidate(candidates, track.durationMs, { version });
 }
 
 // ---------- timing kata fallback (sadar frasa) ----------

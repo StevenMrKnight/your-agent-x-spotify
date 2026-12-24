@@ -1,18 +1,69 @@
-// Enam scene kinetic-typography yang bergantian otomatis per baris.
-// Aturan keras: spasi antar kata struktural, teks auto-fit dengan padding
-// aman, kata aktif tidak membesar sampai menimpa tetangga atau terpotong
-// di tepi — termasuk baris panjang (>8 kata) di desktop dan mobile.
+// Delapan scene brutalism berwarna gaya video referensi kinetic-
+// typography: warna bertabrakan memenuhi layar, tipografi raksasa,
+// border tebal, bayangan keras, sudut siku. Warna/scene berganti SNAP
+// tepat pada timing baris & kata (tanpa fade lembut, tanpa strobo).
+// Aturan keras tetap: spasi antar kata struktural, auto-fit padding
+// aman, kata aktif tidak menimpa tetangga, tidak terpotong di tepi,
+// kontras terbaca di semua pasangan warna, desktop dan mobile.
+// Kata ditahan: huruf terakhirnya memanjang mengikuti durasi tahan,
+// highlight menetap sampai kata berikutnya benar-benar mulai.
 
-import { wordState, WORD_CROSSFADE_MS } from './lyrics.js';
+import { wordState } from './lyrics.js';
 
 export const SCENE_NAMES = [
-  'spotlight', // Spotlight Karaoke
-  'poster',    // Poster Swiss
-  'orbit',     // Orbit
-  'equalizer', // Equalizer
-  'marquee',   // Marquee
-  'kartu',     // Kartu Bertumpuk
+  'tunggal',    // Kata Tunggal raksasa
+  'koran',      // Dinding Koran ber-stabilo
+  'karaoke',    // Karaoke Putih
+  'inisial',    // Huruf Awal raksasa
+  'terowongan', // Terowongan persegi konsentris
+  'dinding',    // Dinding Kata berulang
+  'gradien',    // Gradien Jatuh bercahaya
+  'tumpuk',     // Tumpuk bertingkat
 ];
+
+// Pasangan warna bertabrakan; ink/soft selalu terbaca di atas bg,
+// accentInk terbaca di atas accent. accents = warna kata aktif yang
+// berganti snap mengikuti kata yang dinyanyikan.
+export const PALETTES = [
+  { bg: '#0018d8', ink: '#ffe600', soft: '#9db4ff', accent: '#ffe600', accentInk: '#0018d8', alt: '#ff2e88', accents: ['#ffe600', '#ffffff', '#00e5ff', '#ff2e88'] },
+  { bg: '#ff2e88', ink: '#ffffff', soft: '#ffd3e6', accent: '#ffe600', accentInk: '#1a0010', alt: '#0018d8', accents: ['#ffe600', '#ffffff', '#0018d8', '#00e676'] },
+  { bg: '#e10600', ink: '#ffffff', soft: '#ffb3ab', accent: '#ffe600', accentInk: '#2b0000', alt: '#0018d8', accents: ['#ffe600', '#ffffff', '#00e5ff', '#111111'] },
+  { bg: '#0a0a0a', ink: '#a6ff00', soft: '#e8e8e8', accent: '#a6ff00', accentInk: '#0a0a0a', alt: '#ff2e88', accents: ['#a6ff00', '#ffe600', '#ff2e88', '#00e5ff'] },
+  { bg: '#ffffff', ink: '#0a0a0a', soft: '#444444', accent: '#0018d8', accentInk: '#ffffff', alt: '#e10600', accents: ['#0018d8', '#e10600', '#ff2e88', '#008a3d'] },
+  { bg: '#ffe600', ink: '#0a0a0a', soft: '#5c5200', accent: '#0018d8', accentInk: '#ffffff', alt: '#ff2e88', accents: ['#0018d8', '#e10600', '#0a0a0a', '#7b1fa2'] },
+  { bg: '#12002e', ink: '#ffffff', soft: '#c9b8ff', accent: '#00e5ff', accentInk: '#001018', alt: '#ff2e88', accents: ['#00e5ff', '#ff2e88', '#ffe600', '#a6ff00'] },
+  { bg: '#00a651', ink: '#ffffff', soft: '#c9f2dc', accent: '#ffe600', accentInk: '#0a2b18', alt: '#0018d8', accents: ['#ffe600', '#ffffff', '#0018d8', '#ff2e88'] },
+];
+
+export function paletteFor(index, seed = 0) {
+  const n = PALETTES.length;
+  return PALETTES[(((index + seed) % n) + n) % n];
+}
+
+// Tinta terbaca di atas warna aksen mana pun (hitam/putih per luminansi).
+export function contrastInk(hex) {
+  const m = String(hex).match(/^#([0-9a-f]{6})$/i);
+  if (!m) return '#0a0a0a';
+  const n = parseInt(m[1], 16);
+  const lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return lum > 0.55 ? '#0a0a0a' : '#ffffff';
+}
+
+// Scene berlatar putih butuh aksen gelap/stabilo terang supaya kata
+// aktif tetap terbaca; scene lain memakai aksen paletnya.
+const SCENE_ACCENTS = {
+  koran: ['#ffe600', '#a6ff00', '#00e5ff', '#ffb3d9'],
+  karaoke: ['#0018d8', '#e10600', '#c4006b', '#007a3d'],
+};
+
+function applyPalette(root, palette) {
+  root.style.setProperty('--bg', palette.bg);
+  root.style.setProperty('--ink', palette.ink);
+  root.style.setProperty('--soft', palette.soft);
+  root.style.setProperty('--accent', palette.accent);
+  root.style.setProperty('--accent-ink', palette.accentInk);
+  root.style.setProperty('--alt', palette.alt);
+}
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -32,10 +83,24 @@ export function fitVmin(words, base = 11) {
   return Math.max(3.2, Math.min(base, size));
 }
 
+// Span kata dengan huruf terakhir terpisah: saat kata ditahan, huruf
+// terakhir memanjang (scaleX) mengikuti progres durasi tahan.
+function wordSpan(word, className = 'word') {
+  const s = el('span', className);
+  const text = word.text;
+  if (text.length > 1) {
+    s.appendChild(document.createTextNode(text.slice(0, -1)));
+    s.appendChild(el('span', 'held-tail', text.slice(-1)));
+  } else {
+    s.appendChild(el('span', 'held-tail', text));
+  }
+  return s;
+}
+
 function wordSpans(line, className = 'word') {
   const frag = document.createDocumentFragment();
   const spans = line.words.map((w, i) => {
-    const s = el('span', className, w.text);
+    const s = wordSpan(w, className);
     s.dataset.i = i;
     frag.appendChild(s);
     frag.appendChild(document.createTextNode(' '));
@@ -44,16 +109,44 @@ function wordSpans(line, className = 'word') {
   return { frag, spans };
 }
 
-// Render satu scene untuk satu baris. Mengembalikan update(posMs) yang
-// menggerakkan highlight kata tanpa membangun ulang DOM tiap frame.
+// Render satu scene untuk satu baris. ctx: { line, prevLine, nextLine,
+// index, seed }. Mengembalikan update(posMs) tanpa rebuild DOM per frame.
 export function renderScene(container, sceneName, ctx) {
   const { line, prevLine, nextLine } = ctx;
+  const palette = paletteFor(ctx.index || 0, ctx.seed || 0);
   container.innerHTML = '';
   const root = el('div', 'scene scene-' + sceneName);
+  applyPalette(root, palette);
+  // Koran & Karaoke berlatar putih tetap (identitas scene-nya);
+  // aksennya tetap berganti warna mengikuti timing kata.
+  if (sceneName === 'koran' || sceneName === 'karaoke') {
+    root.style.setProperty('--bg', '#ffffff');
+    root.style.setProperty('--ink', '#0a0a0a');
+    root.style.setProperty('--soft', sceneName === 'koran' ? '#555555' : '#666666');
+  }
   let spans = [];
-  let centerWord = null;
+  let bigWord = null;   // kata raksasa (tunggal)
+  let bigLetter = null; // huruf awal raksasa (inisial)
 
-  if (sceneName === 'spotlight') {
+  if (sceneName === 'tunggal') {
+    // Satu kata memenuhi layar, berganti snap per kata dinyanyikan.
+    bigWord = el('div', 'tunggal-word');
+    root.appendChild(bigWord);
+    const strip = el('div', 'tunggal-strip');
+    const got = wordSpans(line, 'word strip-word');
+    strip.appendChild(got.frag);
+    spans = got.spans;
+    root.appendChild(strip);
+  } else if (sceneName === 'koran') {
+    if (prevLine) root.appendChild(el('div', 'koran-context', prevLine.text));
+    const main = el('div', 'main-line koran-line');
+    main.style.fontSize = fitVmin(line.words, 9.5) + 'vmin';
+    const got = wordSpans(line, 'word koran-word');
+    main.appendChild(got.frag);
+    spans = got.spans;
+    root.appendChild(main);
+    if (nextLine) root.appendChild(el('div', 'koran-context', nextLine.text));
+  } else if (sceneName === 'karaoke') {
     if (prevLine) root.appendChild(el('div', 'context-line prev', prevLine.text));
     const main = el('div', 'main-line');
     main.style.fontSize = fitVmin(line.words, 10.5) + 'vmin';
@@ -62,138 +155,136 @@ export function renderScene(container, sceneName, ctx) {
     spans = got.spans;
     root.appendChild(main);
     if (nextLine) root.appendChild(el('div', 'context-line next', nextLine.text));
-  } else if (sceneName === 'poster') {
-    const first = line.words[0];
-    const rest = { ...line, words: line.words.slice(1) };
-    const head = el('div', 'poster-head');
-    head.style.fontSize = fitVmin([first], 17) + 'vmin';
-    const headSpan = el('span', 'word', first.text);
-    headSpan.dataset.i = 0;
-    head.appendChild(headSpan);
-    root.appendChild(head);
-    spans = [headSpan];
-    if (rest.words.length) {
-      const body = el('div', 'poster-body');
-      body.style.fontSize = fitVmin(rest.words, 7.5) + 'vmin';
-      const got = wordSpans(rest);
-      got.spans.forEach((s, i) => { s.dataset.i = i + 1; });
-      body.appendChild(got.frag);
-      spans = spans.concat(got.spans);
-      root.appendChild(body);
-    }
-    root.appendChild(el('div', 'poster-block'));
-  } else if (sceneName === 'orbit') {
-    const ring = el('div', 'orbit-ring');
-    const n = line.words.length;
-    const ringFont = Math.max(2.4, Math.min(5, 26 / Math.max(4, n)));
-    spans = line.words.map((w, i) => {
-      const s = el('span', 'word orbit-word', w.text);
-      const angle = (i / n) * 360;
-      s.style.fontSize = ringFont + 'vmin';
-      s.style.transform =
-        `rotate(${angle}deg) translateY(-36vmin) rotate(${-angle}deg) translate(-50%, -50%)`;
-      s.dataset.i = i;
-      ring.appendChild(s);
-      return s;
-    });
-    root.appendChild(ring);
-    centerWord = el('div', 'orbit-center');
-    root.appendChild(centerWord);
-  } else if (sceneName === 'equalizer') {
-    const bars = el('div', 'eq-bars');
-    for (let i = 0; i < 28; i++) {
-      const bar = el('span', 'eq-bar');
-      bar.style.animationDelay = (i * 0.09) + 's';
-      bar.style.animationDuration = (0.7 + ((i * 37) % 10) / 14) + 's';
-      bars.appendChild(bar);
-    }
-    root.appendChild(bars);
-    const main = el('div', 'main-line eq-line');
-    main.style.fontSize = fitVmin(line.words, 10) + 'vmin';
-    const got = wordSpans(line, 'word eq-word');
-    got.spans.forEach((s, i) => { s.style.animationDelay = (i * 0.07) + 's'; });
-    main.appendChild(got.frag);
-    spans = got.spans;
-    root.appendChild(main);
-  } else if (sceneName === 'marquee') {
-    const ribbonText = (line.text + '  •  ').repeat(4);
-    const top = el('div', 'marquee-ribbon top');
-    top.appendChild(el('span', 'marquee-track', ribbonText));
-    const bottom = el('div', 'marquee-ribbon bottom');
-    bottom.appendChild(el('span', 'marquee-track reverse', ribbonText));
-    root.appendChild(top);
-    root.appendChild(bottom);
-    const main = el('div', 'main-line');
-    main.style.fontSize = fitVmin(line.words, 11) + 'vmin';
-    const got = wordSpans(line, 'word pill-word');
-    main.appendChild(got.frag);
-    spans = got.spans;
-    root.appendChild(main);
-  } else { // kartu
-    const stack = el('div', 'card-stack');
-    if (prevLine) stack.appendChild(el('div', 'card card-prev', prevLine.text));
-    const card = el('div', 'card card-active');
-    card.style.fontSize = fitVmin(line.words, 8.5) + 'vmin';
+  } else if (sceneName === 'inisial') {
+    bigLetter = el('div', 'inisial-letter', (line.words[0]?.text || '•')[0].toUpperCase());
+    root.appendChild(bigLetter);
+    const body = el('div', 'inisial-body');
+    body.style.fontSize = fitVmin(line.words, 8) + 'vmin';
     const got = wordSpans(line);
-    card.appendChild(got.frag);
+    body.appendChild(got.frag);
     spans = got.spans;
-    stack.appendChild(card);
-    if (nextLine) stack.appendChild(el('div', 'card card-next', nextLine.text));
+    root.appendChild(body);
+  } else if (sceneName === 'terowongan') {
+    const tunnel = el('div', 'tunnel');
+    for (let i = 0; i < 6; i++) tunnel.appendChild(el('div', 'tunnel-ring'));
+    root.appendChild(tunnel);
+    const main = el('div', 'main-line tunnel-line');
+    main.style.fontSize = fitVmin(line.words, 9) + 'vmin';
+    const got = wordSpans(line);
+    main.appendChild(got.frag);
+    spans = got.spans;
+    root.appendChild(main);
+  } else if (sceneName === 'dinding') {
+    const wall = el('div', 'word-wall');
+    wall.setAttribute('aria-hidden', 'true');
+    wall.textContent = (line.text + ' ').repeat(14);
+    root.appendChild(wall);
+    const main = el('div', 'main-line dinding-line');
+    main.style.fontSize = fitVmin(line.words, 10) + 'vmin';
+    const got = wordSpans(line);
+    main.appendChild(got.frag);
+    spans = got.spans;
+    root.appendChild(main);
+  } else if (sceneName === 'gradien') {
+    const main = el('div', 'main-line gradien-line');
+    main.style.fontSize = fitVmin(line.words, 11) + 'vmin';
+    const got = wordSpans(line, 'word gradien-word');
+    main.appendChild(got.frag);
+    spans = got.spans;
+    root.appendChild(main);
+    if (nextLine) root.appendChild(el('div', 'context-line next', nextLine.text));
+  } else { // tumpuk
+    const stack = el('div', 'tier-stack');
+    if (prevLine) stack.appendChild(el('div', 'tier tier-prev', prevLine.text));
+    const tier = el('div', 'tier tier-active');
+    tier.style.fontSize = fitVmin(line.words, 8.5) + 'vmin';
+    const got = wordSpans(line);
+    tier.appendChild(got.frag);
+    spans = got.spans;
+    stack.appendChild(tier);
+    if (nextLine) stack.appendChild(el('div', 'tier tier-next', nextLine.text));
     root.appendChild(stack);
   }
 
   container.appendChild(root);
 
   let lastActive = -2;
-  let leavingUntil = -Infinity;
-  let leavingIndex = -1;
   return function update(posMs) {
     const state = wordState(line, posMs);
     const active = state.index;
     if (active !== lastActive) {
-      // Kata sebelumnya menyilang keluar ~200ms, bukan potong tiba-tiba;
-      // kata baru menyilang masuk. Pindah hanya tepat pada start kata
-      // berikutnya — selama vokal menahan kata lama, active tetap di sana.
-      if (lastActive >= 0 && active > lastActive) {
-        leavingIndex = lastActive;
-        leavingUntil = posMs + WORD_CROSSFADE_MS;
-      }
       lastActive = active;
+      // Warna kata aktif berganti SNAP tepat saat kata baru mulai;
+      // selama kata ditahan warnanya bertahan (you -> too).
+      if (active >= 0) {
+        const accents = SCENE_ACCENTS[sceneName] || palette.accents;
+        const accent = accents[active % accents.length];
+        root.style.setProperty('--word-accent', accent);
+        root.style.setProperty('--word-accent-ink', contrastInk(accent));
+      }
       spans.forEach((s, i) => {
         s.classList.toggle('sung', i < active);
         s.classList.toggle('active', i === active);
         s.classList.toggle('held', i === active && state.held);
-        s.classList.toggle('leaving', i === leavingIndex && posMs < leavingUntil);
+        if (i !== active) {
+          s.style.marginRight = '';
+          const tail = s.querySelector('.held-tail');
+          if (tail) tail.style.transform = '';
+        }
       });
-      if (centerWord) {
-        centerWord.textContent = active >= 0 ? line.words[active].text : '';
-        centerWord.style.fontSize = active >= 0
-          ? fitVmin([line.words[active]], 13) + 'vmin' : '0';
-        centerWord.classList.toggle('held', active >= 0 && state.held);
-        // Restart animasi menyilang tiap ganti kata.
-        centerWord.classList.remove('word-swap');
-        void centerWord.offsetWidth;
-        if (active >= 0) centerWord.classList.add('word-swap');
+      if (bigWord) {
+        const w = active >= 0 ? line.words[active] : line.words[0];
+        bigWord.innerHTML = '';
+        if (w) {
+          bigWord.appendChild(wordSpan(w, 'tunggal-inner'));
+          bigWord.style.fontSize = fitVmin([w], 26) + 'vmin';
+        }
+        bigWord.classList.toggle('held', active >= 0 && state.held);
+        bigWord.classList.toggle('pending', active < 0);
+      }
+      if (bigLetter && active >= 0) {
+        bigLetter.textContent = (line.words[active].text[0] || '•').toUpperCase();
+        bigLetter.classList.toggle('held', state.held);
       }
     }
-    if (leavingIndex >= 0 && posMs >= leavingUntil) {
-      if (spans[leavingIndex]) spans[leavingIndex].classList.remove('leaving');
-      leavingIndex = -1;
-    }
-    // Sapuan underline mengikuti durasi tahan sebenarnya dan tidak selesai
-    // sebelum kata berikutnya mulai (wordState membatasinya <100%).
-    if (active >= 0 && spans[active]) {
-      spans[active].style.setProperty('--wp', (state.progress * 100).toFixed(1) + '%');
+    if (active >= 0) {
+      // Sapuan underline + huruf terakhir memanjang mengikuti durasi
+      // tahan sebenarnya; tidak selesai sebelum kata berikutnya mulai.
+      const stretch = state.held ? 1 + state.progress * 1.15 : 1;
+      const targets = [spans[active], bigWord?.querySelector('.tunggal-inner')];
+      for (const s of targets) {
+        if (!s) continue;
+        s.style.setProperty('--wp', (state.progress * 100).toFixed(1) + '%');
+        const tail = s.querySelector('.held-tail');
+        if (tail) tail.style.transform = stretch > 1 ? `scaleX(${stretch.toFixed(2)})` : '';
+      }
+      // Ruang ekstra sebanding regangan supaya huruf yang memanjang
+      // tidak menimpa kata tetangga (nol overlap kata aktif).
+      if (spans[active]) {
+        spans[active].style.marginRight = state.held
+          ? (state.progress * 0.9).toFixed(3) + 'em' : '';
+      }
     }
   };
 }
 
-// Interlude instrumental: equalizer + cincin berputar, tanpa teks membeku.
-export function renderInterlude(container) {
+// Layar hidup untuk intro/interlude panjang: judul lagu, countdown ke
+// baris berikutnya, preview barisnya — bukan baris redup membeku.
+// ctx: { trackName, artist, nextLine, nextStartMs, index, seed }
+export function renderInterlude(container, ctx = {}) {
+  const palette = paletteFor((ctx.index || 0) + 3, ctx.seed || 0);
   container.innerHTML = '';
   const root = el('div', 'scene scene-interlude');
-  const ring = el('div', 'interlude-ring');
-  root.appendChild(ring);
+  applyPalette(root, palette);
+  root.appendChild(el('div', 'interlude-tag', '♪ instrumental'));
+  if (ctx.trackName) {
+    const title = el('div', 'interlude-title', ctx.trackName);
+    title.style.fontSize = fitVmin([{ text: ctx.trackName }], 12) + 'vmin';
+    root.appendChild(title);
+  }
+  if (ctx.artist) root.appendChild(el('div', 'interlude-artist', ctx.artist));
+  const countdown = el('div', 'interlude-countdown', '');
+  root.appendChild(countdown);
   const bars = el('div', 'eq-bars interlude-bars');
   for (let i = 0; i < 18; i++) {
     const bar = el('span', 'eq-bar');
@@ -202,14 +293,34 @@ export function renderInterlude(container) {
     bars.appendChild(bar);
   }
   root.appendChild(bars);
+  if (ctx.nextLine) {
+    const preview = el('div', 'interlude-preview');
+    preview.appendChild(el('span', 'interlude-preview-tag', 'berikutnya'));
+    preview.appendChild(el('span', 'interlude-preview-text', ctx.nextLine.text));
+    root.appendChild(preview);
+  }
   container.appendChild(root);
-  return () => {};
+  let lastSec = -1;
+  return function update(posMs) {
+    if (ctx.nextStartMs === null || ctx.nextStartMs === undefined) return;
+    const remainMs = Math.max(0, ctx.nextStartMs - posMs);
+    const sec = Math.ceil(remainMs / 1000);
+    if (sec !== lastSec) {
+      lastSec = sec;
+      countdown.textContent = sec > 0 ? String(sec) : '';
+      // Warna countdown berganti snap tiap detik menuju baris berikutnya.
+      countdown.style.color = palette.accents[sec % palette.accents.length];
+    }
+  };
 }
 
-// Teks keadaan minimal (memuat / tidak ada lirik / preview baris berikutnya).
-export function renderMessage(container, text, className = '') {
+// Teks keadaan (memuat / tidak ada lirik / preview baris berikutnya):
+// blok brutalist terbaca, bukan teks redup.
+export function renderMessage(container, text, className = '', ctx = {}) {
+  const palette = paletteFor(ctx.index || 0, ctx.seed || 0);
   container.innerHTML = '';
   const root = el('div', 'scene scene-message ' + className);
+  applyPalette(root, palette);
   root.appendChild(el('div', 'message-text', text));
   container.appendChild(root);
   return () => {};
