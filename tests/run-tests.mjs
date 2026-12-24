@@ -1,6 +1,6 @@
 // Uji logika sync & lirik tanpa browser: node tests/run-tests.mjs
 import assert from 'node:assert';
-import { SyncClock, CalibrationStore } from '../assets/js/sync.js';
+import { SyncClock, CalibrationStore, ClockOffsetEstimator } from '../assets/js/sync.js';
 import {
   parseLrc, parseLyricsFile, selectCandidate, countSyllables,
   distributeWords, prepareLines, lineState, activeWordIndex, wordState,
@@ -58,6 +58,58 @@ check('pause membekukan, resume tidak melompat', () => {
   const ev = clock.ingest({ uri: 'u', progressMs: 32000, timestampMs: t0 + 62000, isPlaying: true, durationMs: 200000 });
   assert.equal(ev.resumed, true);
   assert.ok(Math.abs(clock.positionMs(t0 + 63000) - 33000) < 50);
+});
+
+check('offset jam bersih: latensi 550ms + skew 2 dtk -> error ~0', () => {
+  // Jam server 2 dtk di depan client. Request dikirim client 100000,
+  // server mengambil data di tengah jalan (client 100275 = server
+  // 102275), respons diterima client 100550. Setengah latensi TIDAK
+  // boleh masuk ke offset/posisi (dulu lirik mendahului vokal).
+  const est = new ClockOffsetEstimator();
+  const offset = est.addSample({ sentMs: 100000, receivedMs: 100550, serverMs: 102275 });
+  assert.ok(Math.abs(offset - 2000) < 1, `offset ${offset}`);
+  // Sampel lambat & asimetris berikutnya tidak menggeser sampel terbaik.
+  est.addSample({ sentMs: 200000, receivedMs: 201200, serverMs: 202900 });
+  assert.ok(Math.abs(est.offsetMs - 2000) < 1, `offset setelah sampel lambat ${est.offsetMs}`);
+  // Timestamp basi (snapshot beku 75 dtk) ditolak, bukan dianggap skew.
+  assert.equal(est.addSample({ sentMs: 300000, receivedMs: 300400, serverMs: 227200 }), null);
+  assert.ok(Math.abs(est.offsetMs - 2000) < 1);
+  // Posisi akhir tepat: progress 10000 saat server 102275; 1 dtk setelah
+  // respons diterima (client 101550) posisi harus 11275, bukan +275 lagi.
+  const clock = new SyncClock();
+  clock.setClockOffset(est.offsetMs);
+  clock.ingest({ uri: 'u', progressMs: 10000, timestampMs: 102275, isPlaying: true, durationMs: 200000, receivedAtMs: 100550 });
+  assert.ok(Math.abs(clock.positionMs(101550) - 11275) < 1,
+    `posisi ${clock.positionMs(101550)}`);
+});
+
+check('drift kecil 300ms dikoreksi halus ~1 dtk, monoton tidak mundur', () => {
+  const clock = new SyncClock();
+  const t0 = 1_700_000_000_000;
+  clock.ingest({ uri: 'u', progressMs: 10000, timestampMs: t0, isPlaying: true, durationMs: 200000, receivedAtMs: t0 });
+  // Poll berikutnya: epoch bergeser +300 ms (posisi sebenarnya 300 ms
+  // lebih lambat dari jam kita). Dulu drift <400 ms diabaikan selamanya.
+  clock.ingest({ uri: 'u', progressMs: 10700, timestampMs: t0 + 1000, isPlaying: true, durationMs: 200000, receivedAtMs: t0 + 1000 });
+  let prev = -Infinity;
+  for (let dt = 0; dt <= 2000; dt += 50) {
+    const pos = clock.positionMs(t0 + 1000 + dt);
+    assert.ok(pos >= prev, `posisi mundur di +${dt}ms: ${prev} -> ${pos}`);
+    prev = pos;
+  }
+  // Setelah ~1 dtk koreksi tuntas: posisi = 10700 + 1000 persis.
+  assert.ok(Math.abs(clock.positionMs(t0 + 2000) - 11700) < 5,
+    `posisi setelah koreksi ${clock.positionMs(t0 + 2000)}`);
+  // Arah sebaliknya (posisi sebenarnya 300 ms lebih maju) juga tuntas
+  // dan monoton.
+  clock.ingest({ uri: 'u', progressMs: 12000, timestampMs: t0 + 2000, isPlaying: true, durationMs: 200000, receivedAtMs: t0 + 2000 });
+  prev = -Infinity;
+  for (let dt = 0; dt <= 2000; dt += 50) {
+    const pos = clock.positionMs(t0 + 2000 + dt);
+    assert.ok(pos >= prev, `posisi mundur (maju) di +${dt}ms`);
+    prev = pos;
+  }
+  assert.ok(Math.abs(clock.positionMs(t0 + 3000) - 13000) < 5,
+    `posisi setelah koreksi maju ${clock.positionMs(t0 + 3000)}`);
 });
 
 check('ganti URI = ganti lagu, judul sama tidak masalah', () => {
@@ -334,7 +386,7 @@ check('isian kata ditahan mengikuti durasi tahan, tidak selesai lebih awal', () 
   const next = wordState(line, 1800);
   assert.equal(next.index, 1);
   assert.equal(next.progress, 0);
-  assert.ok(WORD_CROSSFADE_MS >= 150 && WORD_CROSSFADE_MS <= 250);
+  assert.equal(WORD_CROSSFADE_MS, 240); // menyilang halus, bukan potong kasar
 });
 
 check('fallback: kata akhir frasa & vokal panjang dapat alokasi lebih besar', () => {
