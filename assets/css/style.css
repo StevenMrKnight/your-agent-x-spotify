@@ -1,0 +1,346 @@
+/* Your agent x Spotify — tema Doom: hitam, putih tulang, aksen hijau Doom. */
+:root {
+  --bg: #070907;
+  --ink: #f2f0e6;
+  --dim: rgba(242, 240, 230, 0.34);
+  --faint: rgba(242, 240, 230, 0.16);
+  --accent: #7ac74f;
+  --accent-deep: #2e5b1e;
+  --card: #10130f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  background: radial-gradient(120vmax 90vmax at 50% 38%, #10150e 0%, var(--bg) 62%);
+  color: var(--ink);
+  font-family: "Archivo", "Helvetica Neue", Arial, system-ui, sans-serif;
+  overflow: hidden;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#stage {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+.scene {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 6vh 5vw;
+  text-align: center;
+  animation: scene-in 0.45s ease both;
+}
+@keyframes scene-in {
+  from { opacity: 0; transform: translateY(1.6vmin); }
+  to { opacity: 1; transform: none; }
+}
+
+.main-line {
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.01em;
+  text-transform: uppercase;
+  max-width: 90vw;
+  overflow-wrap: break-word;
+}
+.word {
+  color: var(--dim);
+  transition: color 0.18s ease;
+  position: relative;
+  white-space: nowrap;
+}
+.word.sung { color: var(--ink); }
+.word.active { color: var(--accent); }
+.word.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -0.08em;
+  height: 0.07em;
+  width: var(--wp, 0%);
+  background: var(--accent);
+}
+
+/* Spotlight Karaoke */
+.context-line {
+  font-size: clamp(14px, 3.2vmin, 30px);
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--faint);
+  max-width: 86vw;
+  line-height: 1.3;
+}
+.context-line.prev { margin-bottom: 4vh; }
+.context-line.next { margin-top: 4vh; }
+
+/* Poster Swiss */
+.scene-poster { align-items: flex-start; text-align: left; justify-content: center; }
+.poster-head {
+  font-weight: 900;
+  line-height: 0.95;
+  text-transform: uppercase;
+  letter-spacing: -0.02em;
+  max-width: 90vw;
+  overflow-wrap: break-word;
+}
+.poster-body {
+  margin-top: 3vh;
+  font-weight: 700;
+  line-height: 1.18;
+  text-transform: uppercase;
+  max-width: 72vw;
+}
+.poster-block {
+  margin-top: 4vh;
+  width: 14vmin;
+  height: 1.6vmin;
+  background: var(--accent);
+}
+
+/* Orbit */
+.orbit-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  animation: orbit-spin 46s linear infinite;
+}
+@keyframes orbit-spin { to { transform: rotate(360deg); } }
+.orbit-word {
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-weight: 700;
+  text-transform: uppercase;
+  transform-origin: 0 0;
+}
+.orbit-word.active::after { display: none; }
+.orbit-center {
+  font-weight: 900;
+  text-transform: uppercase;
+  color: var(--accent);
+  line-height: 1;
+  max-width: 80vw;
+  overflow-wrap: break-word;
+  transition: font-size 0.15s ease;
+}
+
+/* Equalizer */
+.eq-bars {
+  position: absolute;
+  left: 5vw;
+  right: 5vw;
+  bottom: 8vh;
+  height: 34vh;
+  display: flex;
+  align-items: flex-end;
+  gap: 0.6vw;
+  opacity: 0.5;
+  pointer-events: none;
+}
+.eq-bar {
+  flex: 1;
+  height: 100%;
+  min-height: 4%;
+  background: linear-gradient(to top, var(--accent-deep), var(--accent));
+  transform-origin: bottom;
+  animation: eq-bounce 1s ease-in-out infinite alternate;
+}
+@keyframes eq-bounce {
+  from { transform: scaleY(0.12); }
+  to { transform: scaleY(1); }
+}
+.eq-line { position: relative; z-index: 1; }
+.eq-word { display: inline-block; animation: word-in 0.5s ease both; }
+@keyframes word-in {
+  from { opacity: 0; transform: translateY(0.35em); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Marquee */
+.marquee-ribbon {
+  position: absolute;
+  left: 0;
+  right: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: clamp(12px, 2.4vmin, 22px);
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.marquee-ribbon.top { top: 4vh; }
+.marquee-ribbon.bottom { bottom: 4vh; }
+.marquee-track { display: inline-block; animation: marquee-move 22s linear infinite; }
+.marquee-track.reverse { animation-direction: reverse; }
+@keyframes marquee-move {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+.pill-word { padding: 0.02em 0.22em; border-radius: 999px; }
+.pill-word.active { background: var(--accent); color: #0a1406; }
+.pill-word.active::after { display: none; }
+
+/* Kartu Bertumpuk */
+.card-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2.4vh;
+  max-width: 90vw;
+}
+.card {
+  background: var(--card);
+  border: 1px solid rgba(122, 199, 79, 0.25);
+  border-radius: 2.2vmin;
+  padding: 3.2vmin 4.5vmin;
+  text-transform: uppercase;
+  line-height: 1.2;
+  max-width: 90vw;
+  overflow-wrap: break-word;
+}
+.card-prev, .card-next {
+  font-size: clamp(13px, 2.8vmin, 26px);
+  font-weight: 600;
+  color: var(--faint);
+}
+.card-prev { transform: rotate(-1.6deg); }
+.card-next { transform: rotate(1.4deg); }
+.card-active { font-weight: 800; transform: rotate(-0.4deg); box-shadow: 0 3vmin 8vmin rgba(0,0,0,0.55); }
+
+/* Interlude + pesan */
+.interlude-ring {
+  width: 34vmin;
+  height: 34vmin;
+  border-radius: 50%;
+  border: 0.7vmin dashed rgba(122, 199, 79, 0.55);
+  animation: orbit-spin 18s linear infinite;
+}
+.interlude-bars { height: 22vh; bottom: 12vh; opacity: 0.75; }
+.message-text {
+  font-size: clamp(16px, 3.6vmin, 34px);
+  font-weight: 600;
+  color: var(--dim);
+  max-width: 86vw;
+  line-height: 1.35;
+}
+.scene-message.preview .message-text {
+  color: var(--faint);
+  text-transform: uppercase;
+  font-weight: 700;
+}
+.scene.waiting .word { color: var(--faint); }
+
+/* Tombol play/pause: satu-satunya kontrol, memudar saat idle */
+#play-pause {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: 1px solid rgba(242, 240, 230, 0.35);
+  background: rgba(10, 13, 9, 0.72);
+  color: var(--ink);
+  font-size: 20px;
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.5s ease;
+  z-index: 10;
+}
+#play-pause.visible { display: flex; }
+#play-pause.show { opacity: 1; }
+#play-pause:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 30px;
+  transform: translateX(-50%) translateY(12px);
+  background: rgba(10, 13, 9, 0.9);
+  border: 1px solid rgba(122, 199, 79, 0.4);
+  color: var(--ink);
+  padding: 10px 18px;
+  border-radius: 999px;
+  font-size: 14px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+  z-index: 11;
+  max-width: 92vw;
+  text-align: center;
+}
+#toast.show { opacity: 1; transform: translateX(-50%); }
+
+/* Layar setup: hanya sebelum terhubung */
+#setup {
+  position: fixed;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 20;
+  overflow-y: auto;
+}
+#setup.visible { display: flex; }
+.setup-card {
+  max-width: 560px;
+  width: 100%;
+  background: rgba(13, 16, 12, 0.92);
+  border: 1px solid rgba(122, 199, 79, 0.3);
+  border-radius: 20px;
+  padding: 32px;
+  line-height: 1.55;
+}
+.setup-card h1 { font-size: 30px; letter-spacing: -0.01em; margin-bottom: 6px; }
+.setup-card h1 .accent { color: var(--accent); }
+.setup-card p, .setup-card li { color: rgba(242, 240, 230, 0.82); font-size: 15px; }
+.setup-card ol { margin: 14px 0 14px 20px; }
+.setup-card code {
+  background: rgba(122, 199, 79, 0.14);
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 13px;
+  word-break: break-all;
+}
+.setup-card label { display: block; margin: 18px 0 6px; font-weight: 700; font-size: 14px; }
+.setup-card input {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(242, 240, 230, 0.3);
+  background: #0a0d09;
+  color: var(--ink);
+  font-size: 15px;
+}
+.setup-card button {
+  margin-top: 16px;
+  width: 100%;
+  padding: 13px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #0a1406;
+  font-size: 16px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.setup-card .hint { margin-top: 14px; font-size: 13px; color: var(--dim); }
+
+@media (prefers-reduced-motion: reduce) {
+  .scene, .eq-bar, .orbit-ring, .interlude-ring, .marquee-track, .eq-word {
+    animation: none !important;
+  }
+}
