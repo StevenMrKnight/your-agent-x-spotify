@@ -51,12 +51,24 @@ body {
 }
 .word {
   color: var(--dim);
-  transition: color 0.18s ease;
+  /* Transisi menyilang antar kata ~200ms, bukan potong tiba-tiba. */
+  transition: color 0.2s ease, background-color 0.2s ease, text-shadow 0.2s ease;
   position: relative;
   white-space: nowrap;
 }
 .word.sung { color: var(--ink); }
 .word.active { color: var(--accent); }
+/* Kata yang baru ditinggalkan memudar dari aksen ke warna "sung". */
+.word.leaving { color: rgba(122, 199, 79, 0.55); }
+/* Kata ditahan: napas visual halus selama vokal menahannya — glow
+   berdenyut pelan, tanpa membesar menimpa tetangga. */
+.word.active.held {
+  animation: held-breathe 1.6s ease-in-out infinite;
+}
+@keyframes held-breathe {
+  0%, 100% { text-shadow: 0 0 0.12em rgba(122, 199, 79, 0.35); }
+  50% { text-shadow: 0 0 0.34em rgba(122, 199, 79, 0.75); }
+}
 .word.active::after {
   content: "";
   position: absolute;
@@ -129,7 +141,13 @@ body {
   line-height: 1;
   max-width: 80vw;
   overflow-wrap: break-word;
-  transition: font-size 0.15s ease;
+  transition: font-size 0.2s ease;
+}
+.orbit-center.word-swap { animation: word-swap 0.2s ease both; }
+.orbit-center.held { animation: held-breathe 1.6s ease-in-out infinite; }
+@keyframes word-swap {
+  from { opacity: 0.25; }
+  to { opacity: 1; }
 }
 
 /* Equalizer */
@@ -340,7 +358,8 @@ body {
 .setup-card .hint { margin-top: 14px; font-size: 13px; color: var(--dim); }
 
 @media (prefers-reduced-motion: reduce) {
-  .scene, .eq-bar, .orbit-ring, .interlude-ring, .marquee-track, .eq-word {
+  .scene, .eq-bar, .orbit-ring, .interlude-ring, .marquee-track, .eq-word,
+  .word.active.held, .orbit-center.held, .orbit-center.word-swap {
     animation: none !important;
   }
 }
