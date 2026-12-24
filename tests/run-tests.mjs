@@ -3,7 +3,8 @@ import assert from 'node:assert';
 import { SyncClock, CalibrationStore } from '../assets/js/sync.js';
 import {
   parseLrc, parseLyricsFile, selectCandidate, countSyllables,
-  distributeWords, prepareLines, lineState, activeWordIndex,
+  distributeWords, prepareLines, lineState, activeWordIndex, wordState,
+  isLongVowelWord, WORD_CROSSFADE_MS,
 } from '../assets/js/lyrics.js';
 
 let passed = 0;
@@ -291,6 +292,64 @@ check('kalibrasi per URI + bias global, tap jauh diabaikan', () => {
   assert.equal(store.calibrate('uri-b', 50000, [10000, 14000]), null); // terlalu jauh
   const reloaded = new CalibrationStore(storage);
   assert.equal(reloaded.offsetFor('uri-a'), -400);
+});
+
+// --- Kata ditahan: highlight menetap, tidak loncat duluan ---
+check('kata ditahan tetap aktif sampai start kata berikutnya persis', () => {
+  // "you" ditahan 1,8 dtk, baru "too" — selama suara "you" masih
+  // terdengar, highlight tidak boleh pindah.
+  const lines = prepareLines([{
+    startMs: 10000, endMs: 14000, text: 'you too',
+    words: [
+      { text: 'you', startMs: 10000 },
+      { text: 'too', startMs: 11800 },
+    ],
+  }]);
+  const line = lines[0];
+  assert.equal(line.words[0].held, true);
+  assert.equal(line.words[0].durationMs, 1800);
+  assert.equal(activeWordIndex(line, 10000), 0);
+  assert.equal(activeWordIndex(line, 11000), 0);
+  assert.equal(activeWordIndex(line, 11799), 0); // belum pindah
+  assert.equal(activeWordIndex(line, 11800), 1); // pindah tepat pada start
+});
+
+check('isian kata ditahan mengikuti durasi tahan, tidak selesai lebih awal', () => {
+  const lines = prepareLines([{
+    startMs: 0, endMs: 4000, text: 'you too',
+    words: [{ text: 'you', startMs: 0 }, { text: 'too', startMs: 1800 }],
+  }]);
+  const line = lines[0];
+  const mid = wordState(line, 900);
+  assert.equal(mid.index, 0);
+  assert.equal(mid.held, true);
+  assert.ok(Math.abs(mid.progress - 0.5) < 0.01, `progres tengah ${mid.progress}`);
+  const nearEnd = wordState(line, 1799);
+  assert.equal(nearEnd.index, 0);
+  assert.ok(nearEnd.progress < 1, 'isian belum 100% sebelum kata berikutnya mulai');
+  const next = wordState(line, 1800);
+  assert.equal(next.index, 1);
+  assert.equal(next.progress, 0);
+  assert.ok(WORD_CROSSFADE_MS >= 150 && WORD_CROSSFADE_MS <= 250);
+});
+
+check('fallback: kata akhir frasa & vokal panjang dapat alokasi lebih besar', () => {
+  assert.equal(isLongVowelWord('you'), true);
+  assert.equal(isLongVowelWord('too,'), true);
+  assert.equal(isLongVowelWord('cat'), false);
+  const words = distributeWords('stay with you, hold on tight', 6000);
+  const dur = (i) => (words[i + 1] ? words[i + 1].startOffsetMs : 6000) - words[i].startOffsetMs;
+  // "you," akhir frasa + vokal panjang: jauh lebih lama dari kata pendek "with"
+  assert.ok(dur(2) > dur(1) * 2, `you ${dur(2)}ms vs with ${dur(1)}ms`);
+  // kata terakhir baris tetap yang paling ditahan
+  assert.ok(dur(words.length - 1) > dur(3));
+  // prepareLines menandai kata akhir frasa fallback sebagai held
+  const lines = prepareLines(parseLrc(
+    '[00:10.00] stay with you, hold on tight now\n[00:16.00] next line here\n',
+  ));
+  const youWord = lines[0].words.find(w => w.text === 'you,');
+  assert.ok(youWord.durationMs > 600, `durasi you ${youWord.durationMs}ms`);
+  assert.equal(youWord.held, true);
 });
 
 console.log(`\n${passed} uji lulus.`);
