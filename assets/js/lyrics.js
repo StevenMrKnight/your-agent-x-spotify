@@ -175,12 +175,71 @@ function reanchorWordLines(wordLines, lrcLines) {
   }).sort((a, b) => a.startMs - b.startMs);
 }
 
+// ---------- word-sync degenerat ----------
+// Sebagian record LRCLIB mengaku hasWordSync tapi timestamp katanya
+// runtuh di awal baris. Contoh asli "Lay All Your Love On Me" — ABBA:
+// baris 37160..40800, kata-katanya selesai di 37803 (643 ms), kata
+// terakhir lalu "ditahan" 3 detik sementara penyanyi masih di tengah
+// baris — terasa delay parah. Timestamp kata seperti itu tidak valid:
+// buang dan distribusikan ulang sadar frasa mengikuti rentang baris
+// sebenarnya. Baris sehat tetap memakai timestamp aslinya.
+export function isDegenerateWordLine(line, nextStartMs = null) {
+  const words = line && line.words;
+  if (!words || words.length < 4) return false;
+  const endMs = line.endMs !== null && line.endMs !== undefined
+    ? line.endMs
+    : nextStartMs;
+  if (endMs === null || endMs === undefined) return false;
+  const span = endMs - line.startMs;
+  if (span <= 1500) return false;
+  const lastOffset = words[words.length - 1].startMs - line.startMs;
+  // Kata terakhir mulai terlalu dini: sisa baris mayoritas "tahanan"
+  // satu kata, bukan phrasing manusia.
+  if (lastOffset < span * 0.35) return true;
+  // Median jarak antar kata jauh di bawah laju suku kata baris ini:
+  // kata-kata dijejalkan di awal walau kata terakhir lolos ambang atas.
+  const gaps = [];
+  for (let i = 1; i < words.length; i++) {
+    gaps.push(words[i].startMs - words[i - 1].startMs);
+  }
+  const syllables = words.reduce((a, w) => a + countSyllables(w.text), 0);
+  const expectedPerSyllable = syllables > 0 ? span / syllables : span;
+  return median(gaps) < expectedPerSyllable * 0.3;
+}
+
+// Buang timestamp kata baris degenerat (endMs dipertahankan sebagai
+// rentang nyanyi sebenarnya); laporkan berapa baris yang kena supaya
+// pemilihan kandidat tahu seberapa sehat word-sync kandidat ini.
+export function sanitizeWordLines(lines) {
+  let eligible = 0;
+  let degenerate = 0;
+  const textIdx = lines.map((l, i) => (l.text ? i : -1)).filter(i => i >= 0);
+  const nextStartOf = new Map();
+  textIdx.forEach((idx, k) => {
+    nextStartOf.set(idx, k + 1 < textIdx.length ? lines[textIdx[k + 1]].startMs : null);
+  });
+  const cleaned = lines.map((l, i) => {
+    if (!l.words || l.words.length < 4) return l;
+    eligible++;
+    if (!isDegenerateWordLine(l, nextStartOf.get(i) ?? null)) return l;
+    degenerate++;
+    return { ...l, words: null, degenerateWordSync: true };
+  });
+  return { lines: cleaned, eligible, degenerate };
+}
+
 function candidateLines(c) {
   const lrc = parseLrc(c.syncedLyrics || '');
   if (c.hasWordSync && c.lyricsfile) {
     const parsed = parseLyricsFile(c.lyricsfile);
     if (parsed && parsed.some(l => l.words)) {
-      return { lines: lrc.length ? reanchorWordLines(parsed, lrc) : parsed, wordSync: true };
+      const anchored = lrc.length ? reanchorWordLines(parsed, lrc) : parsed;
+      const { lines, eligible, degenerate } = sanitizeWordLines(anchored);
+      // Mayoritas baris degenerat: hasWordSync-nya tidak bernilai,
+      // setara kandidat per-baris dalam pemilihan (dan pencarian
+      // varian lain tetap lanjut, tidak berhenti di kandidat ini).
+      const healthy = !(eligible > 0 && degenerate > eligible / 2);
+      return { lines, wordSync: healthy, degenerateLines: degenerate };
     }
   }
   return lrc.length ? { lines: lrc, wordSync: false } : null;
@@ -547,8 +606,11 @@ export function distributeWords(text, sungDurMs) {
 //   selesai highlight jauh sebelum penyanyinya).
 // - Jeda instrumental panjang: durasi dari laju nyanyi lagu itu sendiri.
 export function prepareLines(rawLines) {
-  const lines = rawLines.filter(l => l.text);
-  const endMarkers = rawLines.filter(l => !l.text).map(l => l.startMs);
+  // Pertahanan kedua: baris word-sync degenerat yang lolos dari
+  // pemilihan kandidat tetap dibuang timestamp katanya di sini.
+  const { lines: sanitized } = sanitizeWordLines(rawLines);
+  const lines = sanitized.filter(l => l.text);
+  const endMarkers = sanitized.filter(l => !l.text).map(l => l.startMs);
 
   // Laju nyanyi median (ms per suku kata) dari baris normal.
   const rates = [];
@@ -575,7 +637,12 @@ export function prepareLines(rawLines) {
         : Math.min(l.startMs + gap, words[words.length - 1].startMs + 600);
     } else {
       let sungDur;
-      if (gap <= 8000) sungDur = gap * 0.88;
+      if (l.endMs !== null && l.endMs !== undefined && l.endMs > l.startMs) {
+        // Rentang nyanyi sebenarnya diketahui (mis. baris degenerat yang
+        // timestamp katanya dibuang): distribusikan kata mengikuti
+        // start..end itu, bukan tebakan jeda.
+        sungDur = Math.min(l.endMs - l.startMs, nextStart !== null ? gap : Infinity);
+      } else if (gap <= 8000) sungDur = gap * 0.88;
       else {
         const syl = l.text.split(/\s+/).reduce((a, w) => a + countSyllables(w), 0);
         sungDur = Math.min(gap, syl * rate);
