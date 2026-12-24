@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" font-family="Archivo, Helvetica, Arial, sans-serif">
+  <rect width="1440" height="900" fill="#070907"/>
+  <text x="720" y="330" text-anchor="middle" font-size="30" font-weight="600" fill="#2c2f28" letter-spacing="1">MALAM TURUN DI ATAS KOTA BAJA</text>
+  <text x="720" y="450" text-anchor="middle" font-size="72" font-weight="800" letter-spacing="-1"><tspan fill="#f2f0e6">KITA MENYALAKAN </tspan><tspan fill="#7ac74f">API</tspan><tspan fill="#5a5d52"> YANG TAK PERNAH</tspan></text>
+  <rect x="838" y="462" width="72" height="6" fill="#7ac74f"/>
+  <text x="720" y="545" text-anchor="middle" font-size="72" font-weight="800" fill="#5a5d52">PADAM</text>
+  <text x="720" y="640" text-anchor="middle" font-size="30" font-weight="600" fill="#2c2f28" letter-spacing="1">DENGAR DETAK JANTUNG MESIN WAKTU</text>
+</svg>
