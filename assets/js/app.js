@@ -2,7 +2,7 @@
 // Spotify. UI setelah terhubung: lirik fullscreen + satu tombol play/pause.
 // Tanpa mikrofon, tanpa listening, tanpa kontrol lain.
 
-import { SyncClock, CalibrationStore } from './sync.js';
+import { SyncClock, CalibrationStore, ClockOffsetEstimator } from './sync.js';
 import {
   fetchLyrics, prepareLines, lineState, shouldCacheLyrics, lyricsRetryDelayMs,
 } from './lyrics.js';
@@ -26,6 +26,10 @@ const playBtn = document.getElementById('play-pause');
 const toastEl = document.getElementById('toast');
 
 const clock = new SyncClock();
+// Offset jam client<->server bersih dari latensi (sampel terendah,
+// titik tengah kirim-terima). Latensi request tidak pernah ditambahkan
+// ke posisi lirik.
+const clockOffset = new ClockOffsetEstimator();
 const calibration = new CalibrationStore(localStorage);
 const lyricsCache = new Map(); // uri -> { lines, wordSync } (hanya hasil berhasil)
 
@@ -93,12 +97,23 @@ stage.addEventListener('pointerdown', () => {
 });
 stage.addEventListener('dblclick', calibrateNow);
 
+let cachedCalOffset = { uri: null, value: 0 };
+function calibrationOffset(uri) {
+  if (cachedCalOffset.uri !== uri) {
+    cachedCalOffset = { uri, value: calibration.offsetFor(uri) };
+  }
+  return cachedCalOffset.value;
+}
+
 function calibrateNow() {
   if (!currentTrack || !currentLines) return;
   const rawPos = clock.positionMs(Date.now());
   const starts = currentLines.map(l => l.startMs);
   const offset = calibration.calibrate(currentTrack.uri, rawPos, starts);
-  if (offset !== null) toast('Sinkron disimpan untuk lagu ini');
+  if (offset !== null) {
+    cachedCalOffset = { uri: null, value: 0 };
+    toast('Sinkron disimpan untuk lagu ini');
+  }
 }
 
 async function loadLyrics(track, attempt = 0) {
@@ -168,6 +183,16 @@ async function poll() {
     refreshPlayIcon();
     return;
   }
+  // Sampel offset jam dari timing request poll ini (bila timestamp
+  // snapshot masih segar; estimator menolak yang basi/mustahil).
+  if (Number.isFinite(snap.sentAtMs) && Number.isFinite(snap.receivedAtMs)) {
+    clockOffset.addSample({
+      sentMs: snap.sentAtMs,
+      receivedMs: snap.receivedAtMs,
+      serverMs: snap.timestampMs,
+    });
+    clock.setClockOffset(clockOffset.offsetMs);
+  }
   const ev = clock.ingest(snap);
   if (ev.trackChanged) {
     // Identitas lagu = URI. Lirik lama hilang seketika, bukan menunggu fetch.
@@ -182,8 +207,37 @@ async function poll() {
   refreshPlayIcon();
 }
 
-function render(nowMs) {
+// Keadaan baris di-cache sampai batas fase berikutnya: render tiap
+// frame hanya menginterpolasi posisi, tidak menghitung ulang timing.
+let cachedLineState = null; // { lines, fromMs, untilMs, state }
+function lineStateCached(lines, pos) {
+  const c = cachedLineState;
+  if (c && c.lines === lines && pos >= c.fromMs && pos < c.untilMs) return c.state;
+  const state = lineState(lines, pos);
+  let untilMs = Infinity;
+  const idx = state.index;
+  if (state.phase === 'active' && lines[idx]) {
+    untilMs = lines[idx].sungEndMs + 1;
+    const next = lines[idx + 1];
+    if (next) untilMs = Math.min(untilMs, next.startMs - 2000);
+    if (untilMs <= pos) untilMs = lines[idx].sungEndMs + 1;
+  } else if (state.phase === 'waiting' && lines[idx + 1]) {
+    untilMs = lines[idx + 1].startMs - 2000;
+  } else if (state.phase === 'preview' && lines[idx]) {
+    untilMs = lines[idx].startMs;
+  } else if (state.phase === 'interlude') {
+    const next = lines[state.nextIndex];
+    if (next) untilMs = next.startMs - 2000;
+  }
+  cachedLineState = { lines, fromMs: pos, untilMs, state };
+  return state;
+}
+
+function render() {
   requestAnimationFrame(render);
+  // Posisi dari jam dinding client (dikonversi offset bersih di clock),
+  // BUKAN timestamp rAF yang basisnya beda dari epoch lagu.
+  const nowMs = Date.now();
   if (!currentTrack) {
     if (renderedKey !== 'no-track') {
       renderedKey = 'no-track';
@@ -208,9 +262,8 @@ function render(nowMs) {
     return;
   }
 
-  const offset = calibration.offsetFor(currentTrack.uri);
-  const pos = clock.positionMs(nowMs) + offset;
-  const state = lineState(currentLines, pos);
+  const pos = clock.positionMs(nowMs) + calibrationOffset(currentTrack.uri);
+  const state = lineStateCached(currentLines, pos);
 
   // Intro/interlude/jeda: layar hidup (judul, countdown, preview),
   // bukan baris redup berkepanjangan.

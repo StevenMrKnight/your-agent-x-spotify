@@ -4,33 +4,124 @@
 // bisa membeku di nilai lama sementara timestamp-nya menua. Jadi posisi
 // diturunkan sekali per perubahan state dari epoch = timestamp - progress,
 // lalu jam lokal berjalan dari epoch itu. Polling hanya untuk mendeteksi
-// ganti lagu / pause / resume / seek. Menghitung ulang kompensasi latency
-// atau membengkokkan laju jam tiap poll membuat lirik terasa bergantian
-// cepat-lambat — lebih buruk daripada offset kecil yang stabil.
+// ganti lagu / pause / resume / seek.
+//
+// Offset jam client<->server diestimasi BERSIH dari latensi: timestamp
+// snapshot adalah waktu server saat data diambil, yang terjadi di antara
+// request dikirim dan respons diterima. Offset = serverMs - titik tengah
+// (kirim+terima), diambil dari sampel berlatensi terendah. Latensi TIDAK
+// pernah ditambahkan ke posisi lirik — menambahkan setengah latensi jalur
+// Spotify (terukur 400-851 ms) pernah membuat lirik 200-425 ms mendahului
+// vokal. Posisi = (sekarangClient + offsetBersih) - epoch, tanpa
+// display-lead antisipatif: kata berikutnya tidak pernah dimajukan,
+// highlight menetap di kata yang ditahan ("you") sampai kata berikutnya
+// ("too") benar-benar mulai.
+//
+// Drift kecil (epoch snapshot berikutnya bergeser puluhan-ratusan ms)
+// dulu diabaikan selamanya bila <400 ms, jadi lirik bisa menetap meleset.
+// Sekarang drift kecil dikoreksi halus: epoch digeser smoothstep ke nilai
+// baru dalam ~1 detik. Laju posisi tidak pernah negatif (monoton, tidak
+// mundur) dan tidak pernah membengkok jauh dari 1.00x. Seek besar tetap
+// butuh dua poll sepakat; poll outlier tunggal tetap dibuang.
 
 export const SEEK_TOLERANCE_MS = 400;
+// Drift di atas ini dianggap seek/outlier, bukan koreksi halus.
+export const DRIFT_CORRECT_MAX_MS = 1500;
+// Di bawah ini drift dianggap derau timestamp, tidak dikoreksi.
+export const DRIFT_DEADBAND_MS = 40;
+
+// Estimasi offset jam server terhadap client (serverMs - clientMs).
+export class ClockOffsetEstimator {
+  constructor() {
+    this.offsetMs = 0;
+    this.bestLatencyMs = Infinity;
+    this.samples = 0;
+  }
+
+  // sentMs/receivedMs: jam client saat request dikirim / respons diterima.
+  // serverMs: jam server saat data diambil (timestamp snapshot Spotify).
+  // Mengembalikan offset yang dipakai, atau null bila sampel ditolak.
+  addSample({ sentMs, receivedMs, serverMs }) {
+    if (![sentMs, receivedMs, serverMs].every(Number.isFinite)) return null;
+    const latencyMs = receivedMs - sentMs;
+    if (latencyMs < 0 || latencyMs > 10000) return null;
+    // Titik tengah kirim-terima: latensi simetris saling meniadakan,
+    // jadi offset tidak bias setengah latensi.
+    const offsetMs = serverMs - (sentMs + receivedMs) / 2;
+    // Offset mustahil besar = timestamp snapshot basi (state lama),
+    // bukan skew jam client. Sampel seperti itu jangan dipercaya.
+    if (Math.abs(offsetMs) > 30000) return null;
+    this.samples++;
+    // Sampel latensi terendah paling simetris dan paling bisa dipercaya;
+    // sampel lambat berikutnya tidak menggeser offset yang sudah bersih.
+    if (latencyMs <= this.bestLatencyMs) {
+      this.bestLatencyMs = latencyMs;
+      this.offsetMs = offsetMs;
+    }
+    return this.offsetMs;
+  }
+}
 
 export class SyncClock {
   constructor() {
     this.uri = null;
-    this.epochMs = null; // waktu (epoch ms) saat posisi lagu = 0, saat playing
+    this.epochMs = null; // waktu server (epoch ms) saat posisi lagu = 0
     this.playing = false;
     this.pausedPosMs = 0;
     this.durationMs = 0;
     this.pendingSeekEpochMs = null;
+    this.clockOffsetMs = 0; // server - client, dari ClockOffsetEstimator
+    this.correction = null; // { fromEpochMs, toEpochMs, startMs, durationMs }
   }
 
-  // snapshot: { uri, progressMs, timestampMs, isPlaying, durationMs }
+  setClockOffset(offsetMs) {
+    if (Number.isFinite(offsetMs)) this.clockOffsetMs = offsetMs;
+  }
+
+  // Epoch efektif pada waktu client nowMs, termasuk koreksi drift yang
+  // sedang berjalan (smoothstep: mulai & selesai tanpa sentakan).
+  effectiveEpochMs(nowMs) {
+    const c = this.correction;
+    if (!c) return this.epochMs;
+    const t = (nowMs - c.startMs) / c.durationMs;
+    if (t >= 1) {
+      this.epochMs = c.toEpochMs;
+      this.correction = null;
+      return this.epochMs;
+    }
+    if (t <= 0) return c.fromEpochMs;
+    const s = t * t * (3 - 2 * t);
+    return c.fromEpochMs + (c.toEpochMs - c.fromEpochMs) * s;
+  }
+
+  startCorrection(toEpochMs, nowMs) {
+    const fromEpochMs = this.effectiveEpochMs(nowMs);
+    const drift = toEpochMs - fromEpochMs;
+    // Durasi sebanding drift: kemiringan epoch maksimum smoothstep
+    // 1.5*|drift|/durasi <= 0.45, jadi laju posisi >= 0.55x — selalu
+    // maju (monoton), tidak pernah mundur, selesai ~1 dtk untuk drift
+    // kecil yang umum (<=300 ms).
+    const durationMs = Math.max(1000, Math.abs(drift) / 0.3);
+    this.correction = { fromEpochMs, toEpochMs, startMs: nowMs, durationMs };
+  }
+
+  // snapshot: { uri, progressMs, timestampMs, isPlaying, durationMs,
+  //             receivedAtMs? } — timestampMs/progressMs dalam waktu server,
+  // receivedAtMs dalam waktu client (untuk memulai koreksi drift).
   // Mengembalikan event: { trackChanged, seeked, paused, resumed }
-  ingest(snap) {
+  ingest(snap, nowMs) {
     const ev = { trackChanged: false, seeked: false, paused: false, resumed: false };
     if (!snap || !snap.uri) return ev;
+    const now = Number.isFinite(nowMs) ? nowMs
+      : Number.isFinite(snap.receivedAtMs) ? snap.receivedAtMs
+      : Date.now();
     this.durationMs = snap.durationMs || this.durationMs;
     const impliedEpoch = snap.timestampMs - snap.progressMs;
 
     if (snap.uri !== this.uri) {
       this.uri = snap.uri;
       this.pendingSeekEpochMs = null;
+      this.correction = null;
       this.playing = !!snap.isPlaying;
       if (this.playing) this.epochMs = impliedEpoch;
       else this.pausedPosMs = snap.progressMs;
@@ -43,6 +134,7 @@ export class SyncClock {
       this.playing = false;
       this.pausedPosMs = snap.progressMs;
       this.pendingSeekEpochMs = null;
+      this.correction = null;
       return ev;
     }
 
@@ -51,35 +143,50 @@ export class SyncClock {
       this.playing = true;
       this.epochMs = impliedEpoch;
       this.pendingSeekEpochMs = null;
+      this.correction = null;
       ev.resumed = true;
       return ev;
     }
 
-    // Sedang playing dan tetap playing: epoch yang sudah terkunci tidak
-    // diganggu kecuali ada seek yang terkonfirmasi dua poll sepakat.
-    const drift = impliedEpoch - this.epochMs;
-    if (Math.abs(drift) <= SEEK_TOLERANCE_MS) {
+    // Sedang playing dan tetap playing.
+    const drift = impliedEpoch - this.effectiveEpochMs(now);
+    if (Math.abs(drift) <= DRIFT_DEADBAND_MS) {
       this.pendingSeekEpochMs = null;
       return ev;
     }
+    if (Math.abs(drift) <= DRIFT_CORRECT_MAX_MS) {
+      // Drift kecil: koreksi halus sampai tuntas, jangan diabaikan.
+      // Bila koreksi ke target yang sama sudah berjalan, biarkan selesai.
+      if (!this.correction ||
+          Math.abs(this.correction.toEpochMs - impliedEpoch) > DRIFT_DEADBAND_MS) {
+        this.startCorrection(impliedEpoch, now);
+      }
+      this.pendingSeekEpochMs = null;
+      return ev;
+    }
+    // Lompatan besar: seek sungguhan atau poll outlier. Butuh dua poll
+    // sepakat sebelum epoch dipindah mendadak.
     if (
       this.pendingSeekEpochMs !== null &&
       Math.abs(impliedEpoch - this.pendingSeekEpochMs) <= SEEK_TOLERANCE_MS
     ) {
       this.epochMs = impliedEpoch;
+      this.correction = null;
       this.pendingSeekEpochMs = null;
       ev.seeked = true;
       return ev;
     }
-    // Poll tunggal yang menyimpang: abaikan dulu, tunggu poll berikutnya.
     this.pendingSeekEpochMs = impliedEpoch;
     return ev;
   }
 
+  // nowMs: jam client. Dikonversi ke jam server dengan offset bersih;
+  // latensi request tidak ikut masuk ke posisi.
   positionMs(nowMs) {
     let pos;
-    if (this.playing && this.epochMs !== null) pos = nowMs - this.epochMs;
-    else pos = this.pausedPosMs;
+    if (this.playing && this.epochMs !== null) {
+      pos = (nowMs + this.clockOffsetMs) - this.effectiveEpochMs(nowMs);
+    } else pos = this.pausedPosMs;
     if (pos < 0) pos = 0;
     if (this.durationMs > 0 && pos > this.durationMs) pos = this.durationMs;
     return pos;

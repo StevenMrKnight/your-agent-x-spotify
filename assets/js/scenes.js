@@ -1,7 +1,9 @@
 // Delapan scene brutalism berwarna gaya video referensi kinetic-
 // typography: warna bertabrakan memenuhi layar, tipografi raksasa,
-// border tebal, bayangan keras, sudut siku. Warna/scene berganti SNAP
-// tepat pada timing baris & kata (tanpa fade lembut, tanpa strobo).
+// border tebal, bayangan keras, sudut siku. Warna/scene berganti tepat
+// pada timing baris & kata, tapi perpindahannya menyilang halus
+// (kata ~240 ms, latar ~280 ms, scene ~300 ms) — bukan potong kasar,
+// bukan langkah kasar, bukan strobo.
 // Aturan keras tetap: spasi antar kata struktural, auto-fit padding
 // aman, kata aktif tidak menimpa tetangga, tidak terpotong di tepi,
 // kontras terbaca di semua pasangan warna, desktop dan mobile.
@@ -72,6 +74,20 @@ function el(tag, className, text) {
   return node;
 }
 
+// Pasang root scene baru dengan crossfade ~300 ms: root lama memudar
+// keluar di bawah root baru, lalu dibuang. Tanpa rebuild kasar.
+const SCENE_CROSSFADE_MS = 300;
+function mountScene(container, root) {
+  const old = container.querySelector(':scope > .scene:not(.scene-leaving)');
+  container.querySelectorAll(':scope > .scene-leaving').forEach(n => n.remove());
+  container.appendChild(root);
+  if (old) {
+    old.classList.add('scene-leaving');
+    old.setAttribute('aria-hidden', 'true');
+    setTimeout(() => old.remove(), SCENE_CROSSFADE_MS + 40);
+  }
+}
+
 // Ukuran font (vmin) dari jumlah kata + kata terpanjang, supaya baris
 // panjang mengecil dan membungkus rapi, bukan tumpang tindih.
 export function fitVmin(words, base = 11) {
@@ -114,7 +130,6 @@ function wordSpans(line, className = 'word') {
 export function renderScene(container, sceneName, ctx) {
   const { line, prevLine, nextLine } = ctx;
   const palette = paletteFor(ctx.index || 0, ctx.seed || 0);
-  container.innerHTML = '';
   const root = el('div', 'scene scene-' + sceneName);
   applyPalette(root, palette);
   // Koran & Karaoke berlatar putih tetap (identitas scene-nya);
@@ -206,16 +221,48 @@ export function renderScene(container, sceneName, ctx) {
     root.appendChild(stack);
   }
 
-  container.appendChild(root);
+  mountScene(container, root);
 
+  // Render ringan: elemen ekor huruf di-cache sekali, keadaan kata
+  // aktif di-cache sampai batas kata berikutnya, dan DOM hanya disentuh
+  // saat kata berubah atau progres isian melewati bucket baru — bukan
+  // hitung ulang + tulis style penuh tiap frame.
+  const tails = spans.map(s => s.querySelector('.held-tail'));
+  let bigInner = null;
+  let bigTail = null;
   let lastActive = -2;
+  let cached = null; // { index, startMs, endMs, held, durationMs }
+  let lastBucket = -1;
+  let lastMargin = '';
   return function update(posMs) {
-    const state = wordState(line, posMs);
+    let state;
+    if (cached && posMs >= cached.startMs && posMs < cached.endMs) {
+      const raw = (posMs - cached.startMs) / cached.durationMs;
+      state = {
+        index: cached.index,
+        progress: Math.max(0, Math.min(0.985, raw)),
+        held: cached.held,
+      };
+    } else {
+      state = wordState(line, posMs);
+      cached = state.index >= 0
+        ? {
+            index: state.index,
+            startMs: state.startMs,
+            endMs: state.endMs,
+            held: state.held,
+            durationMs: Math.max(1, state.durationMs),
+          }
+        : null;
+    }
     const active = state.index;
     if (active !== lastActive) {
+      const prevActive = lastActive;
       lastActive = active;
-      // Warna kata aktif berganti SNAP tepat saat kata baru mulai;
-      // selama kata ditahan warnanya bertahan (you -> too).
+      lastBucket = -1;
+      // Warna kata aktif berganti tepat saat kata baru mulai, lalu
+      // menyilang halus via transisi CSS; selama kata ditahan warnanya
+      // bertahan (you -> too).
       if (active >= 0) {
         const accents = SCENE_ACCENTS[sceneName] || palette.accents;
         const accent = accents[active % accents.length];
@@ -225,18 +272,29 @@ export function renderScene(container, sceneName, ctx) {
       spans.forEach((s, i) => {
         s.classList.toggle('sung', i < active);
         s.classList.toggle('active', i === active);
+        // Kata lama memudar keluar menyilang dengan kata baru.
+        s.classList.toggle('leaving', i === prevActive && i !== active);
         s.classList.toggle('held', i === active && state.held);
         if (i !== active) {
           s.style.marginRight = '';
-          const tail = s.querySelector('.held-tail');
-          if (tail) tail.style.transform = '';
+          if (tails[i]) tails[i].style.transform = '';
         }
       });
       if (bigWord) {
         const w = active >= 0 ? line.words[active] : line.words[0];
-        bigWord.innerHTML = '';
+        // Kata raksasa lama memudar keluar, yang baru masuk easing.
+        bigWord.querySelectorAll('.tunggal-leaving').forEach(n => n.remove());
+        if (bigInner) {
+          const old = bigInner;
+          old.classList.add('tunggal-leaving');
+          setTimeout(() => old.remove(), 280);
+        }
+        bigInner = null;
+        bigTail = null;
         if (w) {
-          bigWord.appendChild(wordSpan(w, 'tunggal-inner'));
+          bigInner = wordSpan(w, 'tunggal-inner');
+          bigTail = bigInner.querySelector('.held-tail');
+          bigWord.appendChild(bigInner);
           bigWord.style.fontSize = fitVmin([w], 26) + 'vmin';
         }
         bigWord.classList.toggle('held', active >= 0 && state.held);
@@ -245,24 +303,36 @@ export function renderScene(container, sceneName, ctx) {
       if (bigLetter && active >= 0) {
         bigLetter.textContent = (line.words[active].text[0] || '•').toUpperCase();
         bigLetter.classList.toggle('held', state.held);
+        bigLetter.classList.remove('letter-in');
+        void bigLetter.offsetWidth; // picu ulang animasi masuk
+        bigLetter.classList.add('letter-in');
       }
     }
     if (active >= 0) {
       // Sapuan underline + huruf terakhir memanjang mengikuti durasi
       // tahan sebenarnya; tidak selesai sebelum kata berikutnya mulai.
+      // Bucket progres 1/200: cukup halus, DOM tidak ditulis sia-sia.
+      const bucket = Math.round(state.progress * 200);
+      if (bucket === lastBucket) return;
+      lastBucket = bucket;
       const stretch = state.held ? 1 + state.progress * 1.15 : 1;
-      const targets = [spans[active], bigWord?.querySelector('.tunggal-inner')];
-      for (const s of targets) {
-        if (!s) continue;
-        s.style.setProperty('--wp', (state.progress * 100).toFixed(1) + '%');
-        const tail = s.querySelector('.held-tail');
-        if (tail) tail.style.transform = stretch > 1 ? `scaleX(${stretch.toFixed(2)})` : '';
-      }
-      // Ruang ekstra sebanding regangan supaya huruf yang memanjang
-      // tidak menimpa kata tetangga (nol overlap kata aktif).
+      const wp = (state.progress * 100).toFixed(1) + '%';
+      const tf = stretch > 1 ? `scaleX(${stretch.toFixed(2)})` : '';
       if (spans[active]) {
-        spans[active].style.marginRight = state.held
-          ? (state.progress * 0.9).toFixed(3) + 'em' : '';
+        spans[active].style.setProperty('--wp', wp);
+        if (tails[active]) tails[active].style.transform = tf;
+        // Ruang ekstra sebanding regangan supaya huruf yang memanjang
+        // tidak menimpa kata tetangga (nol overlap kata aktif).
+        const margin = state.held
+          ? (Math.round(state.progress * 45) / 50).toFixed(2) + 'em' : '';
+        if (margin !== lastMargin) {
+          lastMargin = margin;
+          spans[active].style.marginRight = margin;
+        }
+      }
+      if (bigInner) {
+        bigInner.style.setProperty('--wp', wp);
+        if (bigTail) bigTail.style.transform = tf;
       }
     }
   };
@@ -273,7 +343,6 @@ export function renderScene(container, sceneName, ctx) {
 // ctx: { trackName, artist, nextLine, nextStartMs, index, seed }
 export function renderInterlude(container, ctx = {}) {
   const palette = paletteFor((ctx.index || 0) + 3, ctx.seed || 0);
-  container.innerHTML = '';
   const root = el('div', 'scene scene-interlude');
   applyPalette(root, palette);
   root.appendChild(el('div', 'interlude-tag', '♪ instrumental'));
@@ -299,7 +368,7 @@ export function renderInterlude(container, ctx = {}) {
     preview.appendChild(el('span', 'interlude-preview-text', ctx.nextLine.text));
     root.appendChild(preview);
   }
-  container.appendChild(root);
+  mountScene(container, root);
   let lastSec = -1;
   return function update(posMs) {
     if (ctx.nextStartMs === null || ctx.nextStartMs === undefined) return;
@@ -318,10 +387,9 @@ export function renderInterlude(container, ctx = {}) {
 // blok brutalist terbaca, bukan teks redup.
 export function renderMessage(container, text, className = '', ctx = {}) {
   const palette = paletteFor(ctx.index || 0, ctx.seed || 0);
-  container.innerHTML = '';
   const root = el('div', 'scene scene-message ' + className);
   applyPalette(root, palette);
   root.appendChild(el('div', 'message-text', text));
-  container.appendChild(root);
+  mountScene(container, root);
   return () => {};
 }

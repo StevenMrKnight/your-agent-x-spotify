@@ -122,21 +122,26 @@ async function accessToken() {
   return refreshAccessToken();
 }
 
-async function api(path, options = {}) {
+// meta (opsional) diisi { sentMs, receivedMs } jam client di sekitar
+// fetch terakhir — dipakai mengestimasi offset jam server secara bersih
+// dari latensi (lihat ClockOffsetEstimator di sync.js). Refresh token
+// tidak ikut terhitung: sentMs dicatat tepat sebelum fetch sungguhan.
+async function api(path, options = {}, meta = null) {
   let token = await accessToken();
   if (!token) throw new Error('Belum terhubung ke Spotify.');
-  let res = await fetch('https://api.spotify.com/v1' + path, {
-    ...options,
-    headers: { Authorization: 'Bearer ' + token, ...(options.headers || {}) },
-  });
+  const doFetch = async () => {
+    if (meta) meta.sentMs = Date.now();
+    const res = await fetch('https://api.spotify.com/v1' + path, {
+      ...options,
+      headers: { Authorization: 'Bearer ' + token, ...(options.headers || {}) },
+    });
+    if (meta) meta.receivedMs = Date.now();
+    return res;
+  };
+  let res = await doFetch();
   if (res.status === 401) {
     token = await refreshAccessToken();
-    if (token) {
-      res = await fetch('https://api.spotify.com/v1' + path, {
-        ...options,
-        headers: { Authorization: 'Bearer ' + token, ...(options.headers || {}) },
-      });
-    }
+    if (token) res = await doFetch();
   }
   return res;
 }
@@ -144,7 +149,8 @@ async function api(path, options = {}) {
 // Snapshot lagu yang sedang diputar, atau null bila tidak ada.
 // Bentuknya sengaja sama dengan yang dimakan SyncClock.ingest().
 export async function currentlyPlaying() {
-  const res = await api('/me/player/currently-playing');
+  const meta = {};
+  const res = await api('/me/player/currently-playing', {}, meta);
   if (res.status === 204) return null;
   if (!res.ok) throw new Error('Spotify currently-playing gagal (' + res.status + ').');
   const data = await res.json();
@@ -155,7 +161,11 @@ export async function currentlyPlaying() {
     artist: (data.item.artists || []).map(a => a.name).join(', '),
     durationMs: data.item.duration_ms,
     progressMs: data.progress_ms ?? 0,
+    // timestamp = waktu server saat data diambil; berpasangan dengan
+    // sentAtMs/receivedAtMs (jam client) untuk offset jam bersih.
     timestampMs: data.timestamp ?? Date.now(),
+    sentAtMs: meta.sentMs,
+    receivedAtMs: meta.receivedMs,
     isPlaying: !!data.is_playing,
   };
 }

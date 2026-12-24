@@ -701,8 +701,9 @@ export function lineState(lines, posMs) {
 
 // Kata ditahan: durasi nyanyinya melewati ambang ini.
 export const HELD_WORD_MS = 600;
-// Transisi menyilang antar kata aktif (bukan potong tiba-tiba).
-export const WORD_CROSSFADE_MS = 200;
+// Transisi menyilang antar kata aktif ~240 ms (bukan potong tiba-tiba,
+// bukan steps kasar): kata lama memudar keluar, kata baru masuk easing.
+export const WORD_CROSSFADE_MS = 240;
 
 // Kata aktif pindah tepat pada start kata berikutnya — tidak antisipatif,
 // tidak ada lead yang memajukannya. Selama vokal masih menahan kata ini,
