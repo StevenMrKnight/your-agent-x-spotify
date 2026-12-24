@@ -9,6 +9,7 @@ Halo Claude. Project ini **Your agent x Spotify**: visualizer lirik kinetic-typo
 3. **Teks tidak boleh tumpang tindih atau terpotong**, termasuk baris panjang (>8 kata, sampai 15 kata) di semua scene, desktop dan mobile. Spasi antar kata struktural, auto-fit dengan padding aman, kata aktif tidak membesar menimpa tetangga.
 4. **Jangan janjikan "tanpa delay" mutlak.** Timestamp lirik bisa meleset dari sumbernya dan posisi Spotify adalah snapshot, bukan suara itu sendiri. Katakan apa yang berubah dan batasnya; pemilik sudah beberapa kali mendengar klaim selaras yang ternyata belum.
 5. Equalizer di latar itu **prosedural**, bukan analisis audio. Jangan klaim audio-reactive.
+6. **Kata ditahan tidak boleh ditinggalkan duluan.** Pemilik: "kalau suara musik masih terdengar you, jangan tiba tiba loncat ke tooo" — highlight menetap di kata yang sedang ditahan vokal sampai kata berikutnya benar-benar mulai. Tidak ada display-lead yang memajukan kata berikutnya; isian underline mengikuti durasi tahan sebenarnya dan tidak selesai lebih awal; transisi antar kata menyilang halus ~200 ms, bukan potong tiba-tiba.
 
 ## Arsitektur
 
