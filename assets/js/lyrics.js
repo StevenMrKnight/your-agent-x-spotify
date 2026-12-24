@@ -353,8 +353,24 @@ export function countSyllables(word) {
   return Math.max(1, groups ? groups.length : 1);
 }
 
+// Kata bervokal panjang cenderung ditahan penyanyi ("you", "too", "free",
+// "night"): beri alokasi durasi lebih besar dalam estimasi fallback supaya
+// highlight tidak meninggalkannya selagi suaranya masih terdengar.
+const LONG_VOWEL_WORDS = new Set([
+  'you', 'too', 'to', 'me', 'be', 'we', 'he', 'she', 'free', 'see', 'go',
+  'no', 'so', 'oh', 'yeah', 'way', 'stay', 'say', 'day', 'night', 'light',
+  'love', 'home', 'alone', 'again', 'away', 'ku', 'mu', 'dia', 'cinta',
+]);
+export function isLongVowelWord(token) {
+  const w = String(token).toLowerCase().replace(/[^a-zà-ÿ']/g, '');
+  if (!w) return false;
+  if (LONG_VOWEL_WORDS.has(w)) return true;
+  return /(oo|ee|ea|ou|ow|ay|ey|oy|ie|ue|oe|igh|augh|eigh|aa|ii|uu)$/.test(w);
+}
+
 // Distribusikan kata dalam durasi nyanyi: awal frasa bergerak cepat (attack),
-// napas kecil setelah koma, kata terakhir ditahan lebih lama.
+// napas kecil setelah koma, kata akhir frasa dan kata bervokal panjang
+// ditahan lebih lama, kata terakhir baris paling lama.
 export function distributeWords(text, sungDurMs) {
   const tokens = String(text).split(/\s+/).filter(Boolean);
   if (!tokens.length) return [];
@@ -362,8 +378,9 @@ export function distributeWords(text, sungDurMs) {
     let w = countSyllables(tok);
     const prev = tokens[i - 1] || '';
     if (i === 0 || /[,;:!?…—-]$/.test(prev)) w *= 0.7; // attack awal frasa
-    if (/[,;:]$/.test(tok)) w += 0.6; // napas setelah koma
-    if (i === tokens.length - 1) w *= 2.2; // kata terakhir ditahan
+    if (isLongVowelWord(tok)) w *= 1.6; // vokal panjang ditahan
+    if (/[,;:!?…]$/.test(tok) && i < tokens.length - 1) w = w * 1.8 + 0.6; // akhir frasa
+    if (i === tokens.length - 1) w *= 2.4; // kata terakhir ditahan
     return w;
   });
   const total = weights.reduce((a, b) => a + b, 0);
@@ -424,6 +441,21 @@ export function prepareLines(rawLines) {
         startMs: l.startMs + w.startOffsetMs,
       }));
     }
+    // Tiap kata tahu kapan ia benar-benar selesai: start kata berikutnya,
+    // atau akhir nyanyi baris untuk kata terakhir. Kata yang durasinya
+    // panjang ditandai "held" — highlight menetap di sana selama vokal
+    // menahannya, tidak loncat duluan ke kata berikutnya.
+    words = words.map((w, wi) => {
+      const endMs = wi + 1 < words.length ? words[wi + 1].startMs : sungEndMs;
+      const durationMs = Math.max(0, endMs - w.startMs);
+      const phraseEnd = /[,;:!?…]$/.test(w.text) || wi === words.length - 1;
+      return {
+        ...w,
+        endMs,
+        durationMs,
+        held: durationMs > HELD_WORD_MS || (phraseEnd && durationMs > 450),
+      };
+    });
     return { startMs: l.startMs, sungEndMs, text: l.text, words, nextStartMs: nextStart };
   });
 }
@@ -452,6 +484,14 @@ export function lineState(lines, posMs) {
   return { phase: 'waiting', index: idx };
 }
 
+// Kata ditahan: durasi nyanyinya melewati ambang ini.
+export const HELD_WORD_MS = 600;
+// Transisi menyilang antar kata aktif (bukan potong tiba-tiba).
+export const WORD_CROSSFADE_MS = 200;
+
+// Kata aktif pindah tepat pada start kata berikutnya — tidak antisipatif,
+// tidak ada lead yang memajukannya. Selama vokal masih menahan kata ini,
+// indeks tetap di sini.
 export function activeWordIndex(line, posMs) {
   if (!line || !line.words) return -1;
   let idx = -1;
@@ -460,4 +500,30 @@ export function activeWordIndex(line, posMs) {
     else break;
   }
   return idx;
+}
+
+// Keadaan kata aktif pada posisi tertentu: progres isian mengikuti durasi
+// tahan sebenarnya dan tidak pernah selesai sebelum kata berikutnya mulai.
+export function wordState(line, posMs) {
+  const index = activeWordIndex(line, posMs);
+  if (index < 0) return { index: -1, progress: 0, held: false, durationMs: 0 };
+  const word = line.words[index];
+  const endMs = word.endMs !== undefined && word.endMs !== null
+    ? word.endMs
+    : (line.words[index + 1] ? line.words[index + 1].startMs
+      : Math.max(line.sungEndMs ?? word.startMs, word.startMs));
+  const durationMs = Math.max(1, endMs - word.startMs);
+  const raw = (posMs - word.startMs) / durationMs;
+  // Isian bergerak sepanjang durasi tahan; dibatasi <100% sampai kata
+  // berikutnya benar-benar mulai, supaya tidak terasa "sudah selesai"
+  // selagi suara kata ini masih terdengar.
+  const progress = posMs >= endMs ? 1 : Math.max(0, Math.min(0.985, raw));
+  return {
+    index,
+    progress,
+    held: word.held !== undefined ? word.held : durationMs > HELD_WORD_MS,
+    durationMs,
+    startMs: word.startMs,
+    endMs,
+  };
 }

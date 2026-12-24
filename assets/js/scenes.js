@@ -3,7 +3,7 @@
 // aman, kata aktif tidak membesar sampai menimpa tetangga atau terpotong
 // di tepi — termasuk baris panjang (>8 kata) di desktop dan mobile.
 
-import { activeWordIndex } from './lyrics.js';
+import { wordState, WORD_CROSSFADE_MS } from './lyrics.js';
 
 export const SCENE_NAMES = [
   'spotlight', // Spotlight Karaoke
@@ -145,28 +145,45 @@ export function renderScene(container, sceneName, ctx) {
   container.appendChild(root);
 
   let lastActive = -2;
+  let leavingUntil = -Infinity;
+  let leavingIndex = -1;
   return function update(posMs) {
-    const active = activeWordIndex(line, posMs);
+    const state = wordState(line, posMs);
+    const active = state.index;
     if (active !== lastActive) {
+      // Kata sebelumnya menyilang keluar ~200ms, bukan potong tiba-tiba;
+      // kata baru menyilang masuk. Pindah hanya tepat pada start kata
+      // berikutnya — selama vokal menahan kata lama, active tetap di sana.
+      if (lastActive >= 0 && active > lastActive) {
+        leavingIndex = lastActive;
+        leavingUntil = posMs + WORD_CROSSFADE_MS;
+      }
       lastActive = active;
       spans.forEach((s, i) => {
         s.classList.toggle('sung', i < active);
         s.classList.toggle('active', i === active);
+        s.classList.toggle('held', i === active && state.held);
+        s.classList.toggle('leaving', i === leavingIndex && posMs < leavingUntil);
       });
       if (centerWord) {
         centerWord.textContent = active >= 0 ? line.words[active].text : '';
         centerWord.style.fontSize = active >= 0
           ? fitVmin([line.words[active]], 13) + 'vmin' : '0';
+        centerWord.classList.toggle('held', active >= 0 && state.held);
+        // Restart animasi menyilang tiap ganti kata.
+        centerWord.classList.remove('word-swap');
+        void centerWord.offsetWidth;
+        if (active >= 0) centerWord.classList.add('word-swap');
       }
     }
-    // Sapuan underline di kata aktif menuju kata berikutnya.
+    if (leavingIndex >= 0 && posMs >= leavingUntil) {
+      if (spans[leavingIndex]) spans[leavingIndex].classList.remove('leaving');
+      leavingIndex = -1;
+    }
+    // Sapuan underline mengikuti durasi tahan sebenarnya dan tidak selesai
+    // sebelum kata berikutnya mulai (wordState membatasinya <100%).
     if (active >= 0 && spans[active]) {
-      const start = line.words[active].startMs;
-      const end = line.words[active + 1]
-        ? line.words[active + 1].startMs
-        : Math.max(line.sungEndMs, start + 200);
-      const p = Math.max(0, Math.min(1, (posMs - start) / Math.max(1, end - start)));
-      spans[active].style.setProperty('--wp', (p * 100).toFixed(1) + '%');
+      spans[active].style.setProperty('--wp', (state.progress * 100).toFixed(1) + '%');
     }
   };
 }

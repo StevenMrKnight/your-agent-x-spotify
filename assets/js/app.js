@@ -10,7 +10,10 @@ import {
   getClientId, setClientId, redirectUri,
 } from './spotify.js';
 
-const DISPLAY_LEAD_MS = 80; // baris terbaca tepat saat vokal mulai
+// Tanpa display-lead: posisi lirik = posisi lagu persis. Kata berikutnya
+// tidak boleh muncul sebelum penyanyi benar-benar menyanyikannya — kalau
+// vokal masih menahan "you", highlight menetap di "you", bukan loncat
+// duluan ke "too".
 const POLL_MS = 1000;
 
 const stage = document.getElementById('stage');
@@ -189,7 +192,7 @@ function render(nowMs) {
   }
 
   const offset = calibration.offsetFor(currentTrack.uri);
-  const pos = clock.positionMs(nowMs) + offset + DISPLAY_LEAD_MS;
+  const pos = clock.positionMs(nowMs) + offset;
   const state = lineState(currentLines, pos);
 
   if (state.phase === 'interlude') {
