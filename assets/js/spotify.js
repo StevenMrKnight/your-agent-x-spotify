@@ -1,0 +1,180 @@
+// Spotify Web API via Authorization Code + PKCE, murni di browser.
+// Tanpa client secret: pengguna memasukkan Client ID dari aplikasi
+// Spotify Developer miliknya sendiri (disimpan di localStorage perangkat ini).
+
+const SCOPES = 'user-read-currently-playing user-read-playback-state user-modify-playback-state';
+const LS = {
+  clientId: 'vxs-client-id',
+  tokens: 'vxs-tokens-v1',
+  verifier: 'vxs-pkce-verifier',
+  state: 'vxs-pkce-state',
+};
+
+export function redirectUri() {
+  return location.origin + location.pathname;
+}
+export function getClientId() { return localStorage.getItem(LS.clientId) || ''; }
+export function setClientId(id) { localStorage.setItem(LS.clientId, id.trim()); }
+
+function randomString(len) {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
+  const bytes = crypto.getRandomValues(new Uint8Array(len));
+  return Array.from(bytes, b => chars[b % chars.length]).join('');
+}
+
+async function sha256Base64Url(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return btoa(String.fromCharCode(...new Uint8Array(digest)))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export async function beginLogin() {
+  const clientId = getClientId();
+  if (!clientId) throw new Error('Client ID belum diisi.');
+  const verifier = randomString(64);
+  const state = randomString(24);
+  localStorage.setItem(LS.verifier, verifier);
+  localStorage.setItem(LS.state, state);
+  const params = new URLSearchParams({
+    client_id: clientId,
+    response_type: 'code',
+    redirect_uri: redirectUri(),
+    scope: SCOPES,
+    code_challenge_method: 'S256',
+    code_challenge: await sha256Base64Url(verifier),
+    state,
+  });
+  location.href = 'https://accounts.spotify.com/authorize?' + params;
+}
+
+function storeTokens(data) {
+  const prev = readTokens() || {};
+  localStorage.setItem(LS.tokens, JSON.stringify({
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token || prev.refreshToken || null,
+    expiresAt: Date.now() + (data.expires_in || 3600) * 1000,
+  }));
+}
+function readTokens() {
+  try { return JSON.parse(localStorage.getItem(LS.tokens) || 'null'); }
+  catch { return null; }
+}
+export function isConnected() { return !!(readTokens() && readTokens().refreshToken); }
+export function disconnect() { localStorage.removeItem(LS.tokens); }
+
+// Panggil saat halaman dibuka: selesaikan callback ?code=... bila ada.
+export async function handleCallback() {
+  const url = new URL(location.href);
+  const code = url.searchParams.get('code');
+  const error = url.searchParams.get('error');
+  if (error) {
+    history.replaceState({}, '', redirectUri());
+    throw new Error('Login Spotify dibatalkan/ditolak: ' + error);
+  }
+  if (!code) return false;
+  const state = url.searchParams.get('state');
+  if (state !== localStorage.getItem(LS.state)) {
+    history.replaceState({}, '', redirectUri());
+    throw new Error('State login tidak cocok, coba hubungkan lagi.');
+  }
+  const body = new URLSearchParams({
+    client_id: getClientId(),
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: redirectUri(),
+    code_verifier: localStorage.getItem(LS.verifier) || '',
+  });
+  const res = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+  });
+  history.replaceState({}, '', redirectUri());
+  if (!res.ok) throw new Error('Tukar kode login gagal (' + res.status + '). Periksa Client ID dan Redirect URI.');
+  storeTokens(await res.json());
+  localStorage.removeItem(LS.verifier);
+  localStorage.removeItem(LS.state);
+  return true;
+}
+
+async function refreshAccessToken() {
+  const tokens = readTokens();
+  if (!tokens || !tokens.refreshToken) return null;
+  const body = new URLSearchParams({
+    client_id: getClientId(),
+    grant_type: 'refresh_token',
+    refresh_token: tokens.refreshToken,
+  });
+  const res = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+  });
+  if (!res.ok) { disconnect(); return null; }
+  storeTokens(await res.json());
+  return readTokens().accessToken;
+}
+
+async function accessToken() {
+  const tokens = readTokens();
+  if (!tokens) return null;
+  if (Date.now() < tokens.expiresAt - 30000) return tokens.accessToken;
+  return refreshAccessToken();
+}
+
+async function api(path, options = {}) {
+  let token = await accessToken();
+  if (!token) throw new Error('Belum terhubung ke Spotify.');
+  let res = await fetch('https://api.spotify.com/v1' + path, {
+    ...options,
+    headers: { Authorization: 'Bearer ' + token, ...(options.headers || {}) },
+  });
+  if (res.status === 401) {
+    token = await refreshAccessToken();
+    if (token) {
+      res = await fetch('https://api.spotify.com/v1' + path, {
+        ...options,
+        headers: { Authorization: 'Bearer ' + token, ...(options.headers || {}) },
+      });
+    }
+  }
+  return res;
+}
+
+// Snapshot lagu yang sedang diputar, atau null bila tidak ada.
+// Bentuknya sengaja sama dengan yang dimakan SyncClock.ingest().
+export async function currentlyPlaying() {
+  const res = await api('/me/player/currently-playing');
+  if (res.status === 204) return null;
+  if (!res.ok) throw new Error('Spotify currently-playing gagal (' + res.status + ').');
+  const data = await res.json();
+  if (!data || !data.item) return null;
+  return {
+    uri: data.item.uri,
+    name: data.item.name,
+    artist: (data.item.artists || []).map(a => a.name).join(', '),
+    durationMs: data.item.duration_ms,
+    progressMs: data.progress_ms ?? 0,
+    timestampMs: data.timestamp ?? Date.now(),
+    isPlaying: !!data.is_playing,
+  };
+}
+
+// true bila berhasil; melempar Error dengan pesan jujur bila gagal
+// (mis. tidak ada device aktif — Spotify membalas 404 NO_ACTIVE_DEVICE).
+export async function setPlaying(play) {
+  const res = await api(play ? '/me/player/play' : '/me/player/pause', { method: 'PUT' });
+  if (res.ok || res.status === 204) return true;
+  let reason = '';
+  try {
+    const data = await res.json();
+    reason = (data && data.error && (data.error.reason || data.error.message)) || '';
+  } catch { /* abaikan */ }
+  if (res.status === 404 || reason === 'NO_ACTIVE_DEVICE') {
+    throw new Error('Tidak ada device Spotify aktif. Putar lagu sebentar di Spotify, lalu coba lagi.');
+  }
+  if (res.status === 403) {
+    throw new Error('Spotify menolak perintah ini (403). Kontrol playback butuh akun Premium.');
+  }
+  throw new Error('Perintah playback gagal (' + res.status + (reason ? ' ' + reason : '') + ').');
+}
