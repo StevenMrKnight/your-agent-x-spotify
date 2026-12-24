@@ -7,6 +7,7 @@ import {
   isLongVowelWord, WORD_CROSSFADE_MS, cleanTrackTitle, detectVersion,
   primaryArtist, searchVariants, plainLyricsToLines, scaleLines,
   shouldCacheLyrics, lyricsRetryDelayMs, fetchLyrics,
+  isDegenerateWordLine, sanitizeWordLines,
 } from '../assets/js/lyrics.js';
 import { SCENE_NAMES, PALETTES, paletteFor, contrastInk } from '../assets/js/scenes.js';
 
@@ -462,6 +463,104 @@ check('delapan scene brutalism + palet kontras terbaca', () => {
   assert.equal(paletteFor(8, 0), PALETTES[0]);
   assert.equal(contrastInk('#ffe600'), '#0a0a0a');
   assert.equal(contrastInk('#0018d8'), '#ffffff');
+});
+
+// --- Word-sync degenerat (kasus asli ABBA "Lay All Your Love On Me") ---
+check('word-sync degenerat ABBA didistribusi ulang mengikuti rentang baris', () => {
+  // Kandidat LRCLIB id 7546066: baris 37160..40800 tapi semua kata
+  // selesai dalam 643 ms; baris berikutnya 9 kata dalam 216 ms.
+  const abba = {
+    startMs: 37160, endMs: 40800, text: "I wasn't jealous before we met",
+    words: [['I', 37160], ["wasn't", 37177], ['jealous', 37274],
+      ['before', 37397], ['we', 37592], ['met', 37803]]
+      .map(([text, startMs]) => ({ text, startMs })),
+  };
+  const next = {
+    startMs: 40800, endMs: 44500, text: 'Now every woman I see is a potential threat',
+    words: ['Now', 'every', 'woman', 'I', 'see', 'is', 'a', 'potential', 'threat']
+      .map((text, i) => ({ text, startMs: 40800 + i * 27 })),
+  };
+  assert.equal(isDegenerateWordLine(abba), true);
+  assert.equal(isDegenerateWordLine(next), true);
+  const prepared = prepareLines([abba, next]);
+  const w = prepared[0].words;
+  assert.equal(w[0].startMs, 37160);
+  assert.equal(prepared[0].sungEndMs, 40800);
+  // kata terakhir tidak lagi mulai di 37803 dan ditahan 3 detik
+  assert.ok(w[w.length - 1].startMs > 39000, `met mulai ${w[w.length - 1].startMs}`);
+  assert.ok(w[w.length - 1].durationMs < 1200);
+  // di tengah baris highlight masih di tengah, bukan sudah di kata terakhir
+  assert.ok(activeWordIndex(prepared[0], 39000) < w.length - 1);
+  for (let i = 1; i < w.length; i++) assert.ok(w[i].startMs > w[i - 1].startMs);
+  // baris 9 kata/216 ms juga menyebar mengikuti rentangnya
+  const w2 = prepared[1].words;
+  assert.ok(w2[w2.length - 1].startMs > 42500);
+});
+
+check('word-sync sehat tidak disentuh deteksi degenerat', () => {
+  // T.N.T. "watch" ditahan 1656 ms: phrasing asli, bukan degenerat.
+  const tnt = {
+    startMs: 66930, endMs: 69596, text: 'TNT, watch me explode',
+    words: [['TNT,', 66930], ['watch', 67226], ['me', 68882], ['explode', 69262]]
+      .map(([text, startMs]) => ({ text, startMs })),
+  };
+  assert.equal(isDegenerateWordLine(tnt), false);
+  const prepared = prepareLines([tnt]);
+  assert.deepEqual(prepared[0].words.map(w => w.startMs), [66930, 67226, 68882, 69262]);
+  // baris pendek/cepat wajar dan baris <4 kata tidak ditandai
+  assert.equal(isDegenerateWordLine({
+    startMs: 0, endMs: 1200, text: 'one two three four',
+    words: [0, 200, 400, 600].map((startMs, i) => ({ text: 'w' + i, startMs })),
+  }), false);
+  assert.equal(isDegenerateWordLine({
+    startMs: 0, endMs: 4000, text: 'you too',
+    words: [{ text: 'you', startMs: 0 }, { text: 'too', startMs: 300 }],
+  }), false);
+});
+
+check('kandidat mayoritas degenerat setara line-only dalam pemilihan', () => {
+  const fmt = (ms) => {
+    const m = Math.floor(ms / 60000);
+    const s = ((ms % 60000) / 1000).toFixed(2).padStart(5, '0');
+    return `[${String(m).padStart(2, '0')}:${s}]`;
+  };
+  const texts = ['satu dua tiga empat lima', 'enam tujuh delapan sembilan sepuluh',
+    'sebelas duabelas tigabelas empatbelas limabelas', 'enambelas tujuhbelas delapanbelas sembilanbelas duapuluh'];
+  const base = [10000, 16000, 22000, 28000];
+  const lrc = (starts) => starts.map((ms, i) => `${fmt(ms)} ${texts[i]}`).join('\n');
+  // word-sync degenerat: semua kata runtuh di 200 ms pertama tiap baris
+  const degenFile = (starts) => 'lines:\n' + starts.map((ms, i) =>
+    `  - text: "${texts[i]}"\n    start_ms: ${ms}\n    end_ms: ${ms + 4000}\n    words:\n` +
+    texts[i].split(' ').map((w, wi) => `      - text: "${w}"\n        start_ms: ${ms + wi * 50}`).join('\n'),
+  ).join('\n');
+  const degen = {
+    id: 7546066, duration: 240, hasWordSync: true,
+    syncedLyrics: lrc(base.map(ms => ms + 300)),
+    lyricsfile: degenFile(base.map(ms => ms + 300)),
+  };
+  const lineCand = (id, starts) => ({ id, duration: 240, hasWordSync: false, syncedLyrics: lrc(starts) });
+  // Tanpa bonus word-sync, kandidat per-baris yang tepat konsensus menang
+  // atas kandidat degenerat yang bergeser 300 ms.
+  const picked = selectCandidate(
+    [degen, lineCand(1, base), lineCand(2, base.map(ms => ms + 20))], 240000);
+  assert.equal(picked.wordSync, false);
+  assert.ok(picked.lines[0].startMs <= 10020, 'yang menang kandidat per-baris konsensus');
+  // Sendirian pun ia tidak mengaku word-sync, tapi barisnya tetap
+  // terdistribusi ulang terbaca, bukan highlight membeku.
+  const alone = selectCandidate([degen], 240000);
+  assert.equal(alone.wordSync, false);
+  assert.equal(alone.degenerateLines, 4);
+  const prepared = prepareLines(alone.lines);
+  assert.ok(prepared[0].words[4].startMs > prepared[0].startMs + 2000);
+  // Campuran: separuh degenerat bukan mayoritas — word-sync sehat tetap
+  // diakui, baris degenerat saja yang dibuang timestamp katanya.
+  const mixed = sanitizeWordLines([
+    { startMs: 0, endMs: 4000, text: texts[0], words: texts[0].split(' ').map((text, i) => ({ text, startMs: i * 50 })) },
+    { startMs: 6000, endMs: 10000, text: texts[1], words: texts[1].split(' ').map((text, i) => ({ text, startMs: 6000 + i * 800 })) },
+  ]);
+  assert.equal(mixed.degenerate, 1);
+  assert.equal(mixed.lines[0].words, null);
+  assert.ok(mixed.lines[1].words.length === 5);
 });
 
 console.log(`\n${passed} uji lulus.`);
