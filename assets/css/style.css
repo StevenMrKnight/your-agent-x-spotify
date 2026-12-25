@@ -109,37 +109,69 @@ body {
 .context-line.prev { margin-bottom: 4vh; }
 .context-line.next { margin-top: 4vh; }
 
-/* Suara kedua/backing vocal: kecil (~40% vokal utama) dan redup di
-   bawah vokal utama, aliran normal (bukan absolute) supaya tidak
-   menimpa kata aktif dan tidak terpotong di desktop/mobile. */
-.backing-line {
-  margin-top: 2.5vh;
-  font-size: clamp(13px, 3.6vmin, 36px);
-  font-weight: 800;
-  line-height: 1.25;
+/* Suara kedua/backing vocal: stempel pop miring brutalist (pilihan
+   pemilik 2026-12-25, menggantikan kecil-redup). Kotak warna kontras
+   mengikuti palet scene (--alt/--accent), border tebal, hard offset
+   shadow, rotasi -6deg, uppercase tebal. Di aliran layout sesudah
+   vokal utama, rata pojok bawah (align-self flex-end): ruangnya
+   tereservasi sebelum pop, jadi tidak menimpa vokal utama dan tidak
+   menggeser layout saat muncul, desktop maupun mobile. */
+.backing-stamp {
+  align-self: flex-end;
+  margin-top: 3vh;
+  max-width: min(72vw, 640px);
+  font-size: clamp(16px, 4.2vmin, 44px);
+  font-weight: 900;
+  line-height: 1.15;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
-  color: var(--soft);
-  opacity: 0.55;
-  max-width: 88vw;
+  text-align: center;
   overflow-wrap: break-word;
-  position: relative;
+  background: var(--alt);
+  color: #ffffff;
+  border: 0.55vmin solid var(--ink);
+  box-shadow: 1.1vmin 1.1vmin 0 var(--ink);
+  padding: 1.6vmin 3.2vmin;
+  transform: rotate(-6deg);
+  /* Sebelum backing mulai: tak terlihat tapi ruang tereservasi. */
+  visibility: hidden;
+  opacity: 0;
 }
-/* Di dalam kotak baris (terowongan/dinding/tumpuk/inisial): ukuran
-   relatif 0,4em dari font baris utama, warna mengikuti kotak. */
-.backing-inline {
-  margin-top: 0.35em;
-  font-size: 0.4em;
-  color: inherit;
+.backing-stamp.stamp-in {
+  visibility: visible;
+  opacity: 1;
+  animation: backing-stamp-pop 0.22s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+@keyframes backing-stamp-pop {
+  from { opacity: 0; transform: rotate(-6deg) scale(1.4); }
+  to { opacity: 1; transform: rotate(-6deg) scale(1); }
+}
+/* Scene inisial: stempel di aliran body, di bawah kata utama —
+   tidak menimpa huruf raksasa/kata utama di desktop/mobile. */
+.backing-stamp-inisial {
+  display: inline-block;
+  margin-top: 3vh;
   max-width: 100%;
+  font-size: clamp(15px, 3.6vmin, 38px);
 }
-.backing-koran { text-align: left; margin-top: 0; padding-bottom: 1.4vmin; }
-/* Baris backing-saja: seluruh baris kecil (skala JS) dan redup. */
+@media (max-width: 640px) {
+  .backing-stamp { max-width: 84vw; font-size: clamp(15px, 5.4vmin, 34px); }
+}
+/* Baris backing-saja: stempelnya yang tampil; vokal utama (teks yang
+   sama) disembunyikan supaya tidak dobel, ruangnya tetap tereservasi. */
 .scene.backing-only .main-line,
 .scene.backing-only .tier-active,
 .scene.backing-only .inisial-body,
-.scene.backing-only .tunggal-strip { opacity: 0.55; }
-.scene.backing-only .tunggal-word { opacity: 0.55; }
-.scene.backing-only .inisial-letter { opacity: 0.55; }
+.scene.backing-only .tunggal-strip,
+.scene.backing-only .tunggal-word,
+.scene.backing-only .inisial-letter,
+.scene.backing-only .context-line,
+.scene.backing-only .tier-prev,
+.scene.backing-only .tier-next { visibility: hidden; }
+.scene.backing-only .backing-stamp {
+  align-self: center;
+  font-size: clamp(22px, 6.5vmin, 68px);
+}
 
 /* 1. Kata Tunggal raksasa */
 .tunggal-word {
@@ -685,4 +717,6 @@ body {
     transition: none !important;
   }
   .scene-leaving, .tunggal-leaving { display: none !important; }
+  /* Stempel backing tanpa pop/rotasi berlebihan. */
+  .backing-stamp, .backing-stamp.stamp-in { transform: none; }
 }
