@@ -8,7 +8,7 @@ import {
 import { lineState, lyricPositionMs } from './lyrics.js';
 import {
   TrackController, createPoller, createWorkerTimers, pollIntervalFor,
-  SPLASH_MS, shouldShowSplash,
+  SPLASH_MS, shouldShowSplash, shouldShowEnded,
 } from './track-controller.js';
 import {
   SCENE_NAMES, renderScene, renderInterlude, renderEnded, renderSplash,
@@ -182,6 +182,12 @@ async function poll() {
     });
     clock.setClockOffset(clockOffset.offsetMs);
   }
+  // Identitas lagu diganti DULU (ended/lirik lagu lama lepas seketika
+  // saat URI berubah), baru clock menerima snapshot yang sama. Urutan
+  // sebaliknya membuka jendela render menilai posisi clock lagu baru
+  // terhadap lagu lama — atau sebaliknya — dan screen lagu habis bisa
+  // muncul untuk lagu yang baru diputar.
+  controller.handleSnapshot(snap);
   const ev = clock.ingest(snap);
   if (ev.snapped || ev.seeked) {
     // Lompat ke baris yang sedang dinyanyikan: gambar ulang frame
@@ -189,9 +195,6 @@ async function poll() {
     renderedKey = '';
     cachedLineState = null;
   }
-  // Pergantian lagu ditentukan URI snapshot vs URI yang tampil —
-  // termasuk pergantian saat pause. Lirik lama hilang seketika.
-  controller.handleSnapshot(snap);
   refreshPlayIcon();
   if (ev.stale) {
     // Snapshot basi (Spotify belum aktif): verifikasi ulang cepat,
@@ -246,9 +249,13 @@ function render() {
   // Screen penutup menggantikan lirik lama — tidak membeku — dan lepas
   // sendiri saat lagu berikutnya mulai atau lagu ini di-replay/seek
   // mundur (controller yang memutuskan, lihat track-controller.js).
-  if (currentTrack) controller.notePlayback(clock.positionMs(nowMs), clock.playing);
+  if (currentTrack) {
+    controller.notePlayback(clock.positionMs(nowMs), clock.playing, clock.uri);
+  }
   const ended = controller.endedTrack;
-  if (ended && (!currentTrack || ended.uri === currentTrack.uri)) {
+  if (shouldShowEnded({
+    endedTrack: ended, currentTrack, clockUri: clock.uri, splashUri,
+  })) {
     const key = 'ended:' + ended.uri;
     if (renderedKey !== key) {
       renderedKey = key;

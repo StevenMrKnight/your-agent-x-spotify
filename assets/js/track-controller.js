@@ -42,6 +42,23 @@ export function isTrackEnded({ positionMs, durationMs, playing }) {
   return positionMs >= durationMs - PAUSED_AT_END_MS;
 }
 
+// Screen lagu habis hanya boleh tampil untuk lagu yang memang baru
+// selesai. Laporan 2026-12-25 (sesudah perbaikan Baby Doll): lagu baru
+// diputar tapi screen lagu habis langsung muncul. Jalur pemicunya
+// adalah identitas yang tidak sinkron sesaat — posisi/epoch clock lagu
+// lama (membeku melewati durasi) dinilai terhadap lagu baru, atau
+// endedTrack lagu lama masih menang render sesudah URI berganti.
+// Jadi render wajib memeriksa identitas: ended tampil hanya bila
+// (a) lagu yang tampil adalah lagu yang habis itu sendiri, atau
+// (b) tidak ada lagu tampil DAN clock juga tidak sedang memegang lagu
+// lain yang bermain. Splash lagu baru selalu menang atas ended lama.
+export function shouldShowEnded({ endedTrack, currentTrack, clockUri, splashUri } = {}) {
+  if (!endedTrack) return false;
+  if (splashUri && splashUri !== endedTrack.uri) return false;
+  if (currentTrack) return endedTrack.uri === currentTrack.uri;
+  return !clockUri || clockUri === endedTrack.uri;
+}
+
 // Interval poll adaptif: rapat saat playing (ganti lagu terdeteksi
 // <=500 ms + latensi fetch, bukan menunggu membuka Spotify), lebih
 // rapat lagi menjelang lagu habis / saat snapshot basi / iklan (lagu
@@ -196,9 +213,14 @@ export class TrackController {
 
   // Catat posisi/playback terakhir lagu yang tampil (dipanggil render
   // loop tiap frame dan dari snapshot). Mengembalikan endedTrack.
-  notePlayback(positionMs, playing) {
+  // uri (opsional): URI pemilik posisi ini (clock.uri). Posisi lagu
+  // LAIN tidak boleh menetapkan/melepas ended lagu yang tampil —
+  // epoch lagu lama yang membeku melewati durasi pernah membuat lagu
+  // baru langsung dianggap habis.
+  notePlayback(positionMs, playing, uri = null) {
     const track = this.currentTrack;
     if (!track) return this.endedTrack;
+    if (uri && uri !== track.uri) return this.endedTrack;
     const durationMs = track.durationMs || 0;
     this.lastPlayback = { uri: track.uri, positionMs, playing: !!playing, durationMs };
     if (isTrackEnded({ positionMs, durationMs, playing })) {
@@ -235,8 +257,10 @@ export class TrackController {
       this.endedTrack = {
         uri: t.uri, name: t.name, artist: t.artist, durationMs: t.durationMs,
       };
-    } else if (this.currentTrack && this.endedTrack &&
-        this.endedTrack.uri !== this.currentTrack.uri) {
+    } else if (this.endedTrack &&
+        ((this.currentTrack && this.endedTrack.uri !== this.currentTrack.uri) ||
+         (last && last.uri !== this.endedTrack.uri))) {
+      // Ended milik lagu lain tidak boleh bertahan melewati transisi.
       this.endedTrack = null;
     }
     this.currentTrack = null;
@@ -272,11 +296,29 @@ export class TrackController {
     } else {
       this.currentTrack = { ...this.currentTrack, ...snap };
     }
-    // Snapshot pause di ujung lagu = playback berhenti di akhir;
-    // snapshot seek mundur/replay melepas screen penutup. Posisi
-    // playing yang presisi dicatat render loop lewat notePlayback.
-    if (Number.isFinite(snap.progressMs)) {
-      this.notePlayback(snap.progressMs, snap.isPlaying);
+    if (changed) {
+      // Snapshot pertama lagu baru TIDAK PERNAH menetapkan ended:
+      // snapshotnya bisa sangat basi (progress kecil, timestamp lama)
+      // atau ekstrapolasinya melewati durasi padahal lagu baru mulai.
+      // Ended hanya dari posisi lagu yang sama yang teramati mencapai
+      // akhir selagi lagu itu yang tampil (render/snapshot berikutnya).
+      this.lastPlayback = {
+        uri: snap.uri,
+        positionMs: Number.isFinite(snap.progressMs) ? snap.progressMs : 0,
+        playing: !!snap.isPlaying,
+        durationMs: snap.durationMs || 0,
+      };
+      // Pengecualian: snapshot pertama yang PAUSE persis di ujung
+      // adalah akhir sebenarnya (progress pause adalah posisi asli,
+      // bukan ekstrapolasi basi) — screen penutup tetap muncul.
+      if (!snap.isPlaying && Number.isFinite(snap.progressMs)) {
+        this.notePlayback(snap.progressMs, false, snap.uri);
+      }
+    } else if (Number.isFinite(snap.progressMs)) {
+      // Snapshot pause di ujung lagu = playback berhenti di akhir;
+      // snapshot seek mundur/replay melepas screen penutup. Posisi
+      // playing yang presisi dicatat render loop lewat notePlayback.
+      this.notePlayback(snap.progressMs, snap.isPlaying, snap.uri);
     }
     return changed;
   }

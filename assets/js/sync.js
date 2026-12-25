@@ -228,7 +228,12 @@ export class SyncClock {
     const now = Number.isFinite(nowMs) ? nowMs
       : Number.isFinite(snap.receivedAtMs) ? snap.receivedAtMs
       : Date.now();
-    this.durationMs = snap.durationMs || this.durationMs;
+    // Durasi lagu lama tidak boleh terbawa ke lagu baru: clamp posisi
+    // memakai durasi lagu yang salah bisa menempelkan posisi lagu baru
+    // di ujung dan memicu screen lagu habis palsu.
+    this.durationMs = snap.uri === this.uri
+      ? (snap.durationMs || this.durationMs)
+      : (snap.durationMs || 0);
     const impliedEpoch = snap.timestampMs - snap.progressMs;
     const stale = isStaleSnapshot(snap, this.clockOffsetMs);
     ev.stale = stale;
@@ -253,6 +258,7 @@ export class SyncClock {
       this.playing = !!snap.isPlaying;
       this.stale = stale;
       this.provisional = false;
+      this.pausedPosMs = snap.progressMs || 0;
       if (this.playing && stale) {
         // Basi tapi lagu jalan: anchor provisional dari posisi
         // terakhir yang diketahui pada jam lokal saat diterima.
