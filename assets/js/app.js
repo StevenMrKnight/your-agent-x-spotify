@@ -2,7 +2,9 @@
 // Spotify. UI setelah terhubung: lirik fullscreen + satu tombol play/pause.
 // Tanpa mikrofon, tanpa listening, tanpa kontrol lain.
 
-import { SyncClock, CalibrationStore, ClockOffsetEstimator } from './sync.js';
+import {
+  SyncClock, CalibrationStore, ClockOffsetEstimator, offsetSampleServerMs,
+} from './sync.js';
 import { lineState, lyricPositionMs } from './lyrics.js';
 import {
   TrackController, createPoller, createWorkerTimers, pollIntervalFor,
@@ -168,13 +170,15 @@ async function poll() {
     refreshPlayIcon();
     return;
   }
-  // Sampel offset jam dari timing request poll ini (bila timestamp
-  // snapshot masih segar; estimator menolak yang basi/mustahil).
+  // Sampel offset jam dari timing request poll ini. Snapshot segar
+  // memakai timestamp-nya; snapshot beku (progress 0 + timestamp lama
+  // identik) memakai waktu server respons supaya skew jam client
+  // tetap terkoreksi dan epoch ekstrapolasi tidak meleset diam-diam.
   if (Number.isFinite(snap.sentAtMs) && Number.isFinite(snap.receivedAtMs)) {
     clockOffset.addSample({
       sentMs: snap.sentAtMs,
       receivedMs: snap.receivedAtMs,
-      serverMs: snap.timestampMs,
+      serverMs: offsetSampleServerMs(snap),
     });
     clock.setClockOffset(clockOffset.offsetMs);
   }
