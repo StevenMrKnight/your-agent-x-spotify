@@ -25,7 +25,7 @@ Delapan scene brutalism berwarna bergantian otomatis tiap baris lirik — warna 
 7. **Gradien Jatuh bercahaya** — gradien warna jatuh, kata aktif bercahaya.
 8. **Tumpuk bertingkat** — baris sebelum/aktif/sesudah sebagai tingkat blok bergeser dengan bayangan keras.
 
-Saat intro atau jeda instrumental panjang, lirik tidak membeku redup: tampil layar hidup berisi judul lagu, countdown ke baris berikutnya, dan preview barisnya. Dan saat lagu habis, ada screen penutup khusus — judul dan artis raksasa dengan stempel **SELESAI** — yang langsung berganti ke lirik begitu lagu berikutnya mulai, atau kembali ke lirik kalau kamu seek mundur / memutar ulang lagu yang sama.
+Saat intro atau jeda instrumental panjang, lirik tidak membeku redup: tampil layar hidup berisi judul lagu, countdown ke baris berikutnya, dan preview barisnya. Setiap ganti lagu ada transisi splash judul + artis lagu baru (~1,2 detik, dilewati kalau baris pertama sudah mulai). Dan saat lagu habis, ada screen penutup khusus — judul dan artis raksasa dengan stempel **SELESAI** — yang langsung berganti ke lirik begitu lagu berikutnya mulai, atau kembali ke lirik kalau kamu seek mundur / memutar ulang lagu yang sama.
 
 ## Cara pakai
 
@@ -64,7 +64,7 @@ Untuk GitHub Pages: aktifkan Pages dari branch `main` di pengaturan repo, lalu d
 
 ## Cara kerja sinkronisasi (singkat)
 
-- Halaman membaca `currently-playing` dari Spotify Web API tiap ~1 detik, tapi jam liriknya tidak dihitung ulang tiap poll. Posisi diturunkan sekali per perubahan state dari **epoch = timestamp − progress**, lalu berjalan tepat 1.00×. Poll tunggal yang menyimpang diabaikan; seek diterima setelah dua poll sepakat; pause membekukan jam.
+- Halaman membaca `currently-playing` dari Spotify Web API tiap 500 ms saat lagu diputar (350 ms menjelang lagu habis / snapshot basi / iklan, 1 detik saat pause; timer Web Worker supaya tab background tidak di-throttle), tapi jam liriknya tidak dihitung ulang tiap poll. Posisi diturunkan sekali per perubahan state dari **epoch = timestamp − progress**, lalu berjalan tepat 1.00×. Poll tunggal yang menyimpang diabaikan; seek diterima setelah dua poll sepakat; pause membekukan jam.
 - Lirik dari [LRCLIB](https://lrclib.net), dicari dengan judul persis Spotify **dan** judul bersih + artis utama (lagu berversi sped-up/live/remaster menyimpan liriknya di judul bersih). Kandidat dipilih dari keselarasan timestamp ke konsensus, bukan metadata durasi yang sering salah catat; versi sped-up memakai timing versi asli yang diskalakan ke durasinya bila itu yang ditemukan. Lagu yang hanya punya lirik polos tetap ditampilkan mengikuti durasi, dan hasil pencarian yang gagal tidak di-cache — dicoba ulang otomatis selama lagu masih diputar.
 - Kalau LRCLIB punya **timestamp per kata asli** (`hasWordSync`), highlight kata mengikuti itu persis, termasuk kata yang ditahan lama. Kalau hanya per baris, gerakan kata di dalam baris adalah estimasi sadar frasa (awal frasa cepat, napas setelah koma, kata terakhir ditahan) — awal baris bisa tepat sementara kata di dalamnya perkiraan. Itu batas datanya, bukan janji nol delay.
 - Identitas lagu adalah URI Spotify: ganti lagu membersihkan lirik lama seketika, respons lirik yang datang terlambat untuk lagu yang sudah dilewati dibuang, dan lagu tanpa lirik sinkron menampilkan keadaan kosong yang jujur, bukan lirik lagu sebelumnya.
@@ -80,7 +80,7 @@ assets/js/app.js            orkestrasi: polling, render loop, kalibrasi
 assets/js/spotify.js        auth PKCE + Spotify Web API
 assets/js/sync.js           jam epoch + kalibrasi (murni, teruji)
 assets/js/lyrics.js         LRCLIB: parse, pilih kandidat, timing kata
-assets/js/scenes.js         render delapan scene + interlude hidup + screen lagu habis
+assets/js/scenes.js         render delapan scene + interlude + splash ganti lagu + screen lagu habis
 tests/run-tests.mjs         uji logika: node tests/run-tests.mjs
 docs/screenshots/           ilustrasi scene untuk README
 ```
