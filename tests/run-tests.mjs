@@ -24,7 +24,7 @@ import {
 import { readFileSync } from 'node:fs';
 import {
   TrackController, createPoller, isTrackEnded, createWorkerTimers,
-  pollIntervalFor, shouldShowSplash, SPLASH_MS,
+  pollIntervalFor, shouldShowSplash, SPLASH_MS, shouldShowEnded,
 } from '../assets/js/track-controller.js';
 
 let passed = 0;
@@ -1648,6 +1648,88 @@ check('scene baru: render-state + CSS enam scene', () => {
   // tidak disentuh scene baru.
   assert.match(scenes, /state = wordState\(line, posMs\)/);
   assert.doesNotMatch(scenes + css, /getUserMedia|microphone/i);
+});
+
+
+// --- Regresi 2026-12-25: lagu baru diputar, screen lagu habis muncul ---
+check('Baby Doll beku melewati durasi -> Love Me Not basi: tidak ended', () => {
+  const ctrl = new TrackController({ fetchLyricsFn: async () => null, setTimeout: () => 0, clearTimeout: () => {} });
+  const clock = new SyncClock();
+  const baby = {
+    uri: 'spotify:track:525sHGS4t4GYsFvD3TDWHZ', name: 'Baby Doll',
+    artist: 'Utopia', durationMs: 208000, progressMs: 0, isPlaying: true,
+  };
+  const t0 = 1798182144123;
+  // Epoch Baby Doll terkunci dari snapshot beku progress 0, lalu
+  // ekstrapolasinya melewati durasi: screen lagu habis tampil.
+  let snap = { ...baby, timestampMs: t0, receivedAtMs: t0 + 100000 };
+  ctrl.handleSnapshot(snap); clock.ingest(snap);
+  ctrl.notePlayback(clock.positionMs(t0 + 209000), clock.playing, clock.uri);
+  assert.equal(ctrl.endedTrack.name, 'Baby Doll');
+  // Poll beku berikutnya: re-anchor provisional (perbaikan Baby Doll)
+  // melepas ended dan posisi kembali bergerak dari progress.
+  snap = { ...baby, timestampMs: t0, receivedAtMs: t0 + 219000 };
+  ctrl.handleSnapshot(snap);
+  const ev = clock.ingest(snap);
+  assert.equal(ev.snapped, true);
+  ctrl.notePlayback(clock.positionMs(t0 + 219000), clock.playing, clock.uri);
+  assert.equal(ctrl.endedTrack, null);
+  // Lagu baru Love Me Not: snapshot pertama sangat basi (progress
+  // 13258, timestamp umur ~54,6 dtk, ekstrapolasi ~67,9 dtk).
+  const love = {
+    uri: 'spotify:track:1UNEuG9DYOWiikf00ayr52', name: 'Love Me Not',
+    artist: 'Ravyn Lenae', durationMs: 213000, progressMs: 13258,
+    isPlaying: true, timestampMs: 1798183142384, receivedAtMs: 1798183197031,
+  };
+  assert.equal(ctrl.handleSnapshot(love), true);
+  assert.equal(ctrl.endedTrack, null); // lepas seketika saat URI ganti
+  clock.ingest(love);
+  const pos = clock.positionMs(love.receivedAtMs);
+  assert.ok(Math.abs(pos - 67905) < 100, `posisi ${pos}`);
+  ctrl.notePlayback(pos, clock.playing, clock.uri);
+  assert.equal(ctrl.endedTrack, null);
+  assert.equal(ctrl.currentTrack.name, 'Love Me Not');
+  // Posisi clock lagu lama tidak boleh menetapkan ended lagu baru.
+  ctrl.notePlayback(213000, true, baby.uri);
+  assert.equal(ctrl.endedTrack, null);
+  // Render: ended lama tidak menang atas lagu baru / splash lagu baru.
+  const oldEnded = { uri: baby.uri, name: 'Baby Doll', artist: 'Utopia' };
+  assert.equal(shouldShowEnded({
+    endedTrack: oldEnded, currentTrack: ctrl.currentTrack,
+    clockUri: love.uri, splashUri: love.uri,
+  }), false);
+  assert.equal(shouldShowEnded({
+    endedTrack: oldEnded, currentTrack: null, clockUri: love.uri,
+  }), false);
+  assert.equal(shouldShowEnded({
+    endedTrack: oldEnded, currentTrack: null, clockUri: null,
+  }), true); // antrean selesai: screen penutup tetap tampil
+});
+
+check('lagu baru progress 0 tidak ended; ended asli tetap; replay lepas; pause tengah aman', () => {
+  const ctrl = new TrackController({ fetchLyricsFn: async () => null, setTimeout: () => 0, clearTimeout: () => {} });
+  const a = {
+    uri: 'spotify:track:a', name: 'A', artist: 'X', durationMs: 200000,
+    progressMs: 200000, isPlaying: false, timestampMs: 1000, receivedAtMs: 1000,
+  };
+  ctrl.handleSnapshot(a); // pause persis di ujung = habis sebenarnya
+  assert.equal(ctrl.endedTrack.name, 'A');
+  const b = {
+    uri: 'spotify:track:b', name: 'B', artist: 'Y', durationMs: 180000,
+    progressMs: 0, isPlaying: true, timestampMs: 2000, receivedAtMs: 2000,
+  };
+  ctrl.handleSnapshot(b); // lagu baru dari awal
+  assert.equal(ctrl.endedTrack, null);
+  ctrl.notePlayback(90000, false, b.uri); // pause tengah lagu
+  assert.equal(ctrl.endedTrack, null);
+  ctrl.notePlayback(180000, true, b.uri); // mencapai akhir sebenarnya
+  assert.equal(ctrl.endedTrack.name, 'B');
+  ctrl.notePlayback(3000, true, b.uri); // replay dari awal
+  assert.equal(ctrl.endedTrack, null);
+  ctrl.notePlayback(179500, false, b.uri); // berhenti di ujung
+  assert.equal(ctrl.endedTrack.name, 'B');
+  ctrl.notePlayback(120000, false, b.uri); // seek mundur saat pause
+  assert.equal(ctrl.endedTrack, null);
 });
 
 console.log(`\n${passed} uji lulus.`);
