@@ -16,7 +16,8 @@ import {
 import {
   SCENE_NAMES, PALETTES, paletteFor, contrastInk,
   countdownSeconds, countdownBoundaryMs,
-  backingRenderInfo, BACKING_SIZE_RATIO, BACKING_OPACITY,
+  backingRenderInfo, BACKING_STAMP_ROTATE_DEG, BACKING_STAMP_POP_MS,
+  heldStretch, heldStretchMarginEm, HELD_STRETCH_CAP,
 } from '../assets/js/scenes.js';
 import { readFileSync } from 'node:fs';
 import {
@@ -1230,7 +1231,7 @@ await (async () => {
   }
 })();
 
-// --- Suara kedua/backing vocal: kecil redup di bawah vokal utama ---
+// --- Suara kedua/backing vocal: stempel pop miring brutalist ---
 check('backing: kurung dinyanyikan dipisah, anotasi bukan backing dibiarkan', () => {
   // Kasus asli Back In Black.
   assert.deepEqual(splitBackingVocals("Well, I'm back (I'm back)"), {
@@ -1262,13 +1263,19 @@ check('backing: kata backing tidak ikut timing/highlight utama (fallback)', () =
   assert.equal(lines[0].text, "Well, I'm back");
   assert.equal(lines[0].backingText, "I'm back");
   assert.deepEqual(lines[0].words.map(w => w.text), ['Well,', "I'm", 'back']);
+  // Stempel pop di akhir vokal utama; baris aktif sampai sahutan selesai.
+  assert.ok(lines[0].backingStartMs > lines[0].startMs);
+  assert.equal(lines[0].words[2].endMs, lines[0].backingStartMs);
+  assert.ok(lines[0].sungEndMs > lines[0].backingStartMs);
   // Highlight tidak pernah mendarat di kata backing.
   for (let pos = lines[0].startMs; pos < lines[0].sungEndMs; pos += 50) {
     const idx = activeWordIndex(lines[0], pos);
     assert.ok(idx < 3, `pos ${pos} idx ${idx}`);
   }
-  // Baris backing-saja ditandai, kata-katanya tanpa kurung.
+  // Baris backing-saja ditandai, kata-katanya tanpa kurung, stempel
+  // pop tepat di awal baris.
   assert.equal(lines[2].backingOnly, true);
+  assert.equal(lines[2].backingStartMs, lines[2].startMs);
   assert.equal(lines[2].text, "I'm back");
   assert.deepEqual(lines[2].words.map(w => w.text), ["I'm", 'back']);
 });
@@ -1284,33 +1291,52 @@ check('backing: word-sync backing dibuang dari highlight, akhir utama di awal ba
   }, { text: 'next line here', startMs: 15000, endMs: null, words: null }]);
   assert.deepEqual(lines[0].words.map(w => w.text), ['Well,', "I'm", 'back']);
   assert.deepEqual(lines[0].words.map(w => w.startMs), [10000, 10800, 11400]);
-  // Kata utama terakhir selesai saat backing mulai (12600), bukan 14000.
-  assert.equal(lines[0].sungEndMs, 12600);
+  // Kata utama terakhir selesai saat backing mulai (12600); baris
+  // tetap aktif sampai backing selesai (14000) supaya stempel pop
+  // terlihat selama sahutan.
+  assert.equal(lines[0].backingStartMs, 12600);
   assert.equal(lines[0].words[2].endMs, 12600);
+  assert.equal(lines[0].sungEndMs, 14000);
   assert.equal(lines[0].backingText, "I'm back");
 });
 
-check('backing: render-state kecil redup di semua scene, backing-saja mengecil', () => {
+check('backing: render-state stempel pop miring di semua scene', () => {
   assert.equal(SCENE_NAMES.length, 8);
-  assert.ok(BACKING_SIZE_RATIO >= 0.35 && BACKING_SIZE_RATIO <= 0.45);
-  assert.equal(BACKING_OPACITY, 0.55);
-  const mixed = backingRenderInfo({ backingText: "I'm back", backingOnly: false });
-  assert.deepEqual(mixed, { show: true, text: "(I'm back)", only: false, mainScale: 1 });
-  const only = backingRenderInfo({ backingText: 'ooh', backingOnly: true });
-  assert.equal(only.show, false); // tanpa elemen ganda
-  assert.equal(only.only, true);
-  assert.ok(only.mainScale >= 0.35 && only.mainScale <= 0.5);
+  assert.equal(BACKING_STAMP_ROTATE_DEG, -6);
+  assert.equal(BACKING_STAMP_POP_MS, 220);
+  const mixed = backingRenderInfo({ backingText: "I'm back", backingOnly: false, backingStartMs: 12600, startMs: 10000 });
+  assert.deepEqual(mixed, { show: true, text: "(I'm back)", only: false, startMs: 12600 });
+  // Baris backing-saja juga stempel, pop di awal baris.
+  const only = backingRenderInfo({ backingText: 'ooh', backingOnly: true, backingStartMs: 5000, startMs: 5000 });
+  assert.deepEqual(only, { show: true, text: '(ooh)', only: true, startMs: 5000 });
   assert.equal(backingRenderInfo({ backingText: null }).show, false);
-  // CSS: aliran normal (bukan absolute), redup, ukuran relatif di kotak.
   const css = readFileSync(new URL('../assets/css/style.css', import.meta.url), 'utf8');
-  const block = css.match(/\.backing-line \{([^}]*)\}/)[1];
-  assert.match(block, /opacity: 0\.55/);
+  const block = css.match(/\.backing-stamp \{([^}]*)\}/)[1];
+  // Kotak kontras palet, border tebal, hard shadow, rotasi -6deg,
+  // uppercase, rata pojok bawah, ruang tereservasi (visibility).
+  assert.match(block, /background: var\(--alt\)/);
+  assert.match(block, /border: 0\.55vmin solid/);
+  assert.match(block, /box-shadow: 1\.1vmin 1\.1vmin 0/);
+  assert.match(block, /transform: rotate\(-6deg\)/);
+  assert.match(block, /text-transform: uppercase/);
+  assert.match(block, /align-self: flex-end/);
+  assert.match(block, /visibility: hidden/);
   assert.doesNotMatch(block, /position: absolute/);
-  assert.match(css, /\.backing-inline \{[^}]*font-size: 0\.4em/);
+  // Pop masuk scale 1,4 -> 1 dalam ~220 ms.
+  assert.match(css, /@keyframes backing-stamp-pop \{[^}]*scale\(1\.4\)/);
+  assert.match(css, /animation: backing-stamp-pop 0\.22s/);
+  // Backing-saja: vokal utama disembunyikan, stempel di tengah.
   assert.match(css, /\.scene\.backing-only \.main-line/);
-  // Semua cabang scene memasang elemen backing.
+  assert.match(css, /\.scene\.backing-only \.backing-stamp/);
+  // Reduced-motion: tanpa pop/rotasi.
+  assert.match(css, /prefers-reduced-motion[\s\S]*\.backing-stamp[^}]*transform: none/);
+  // Semua cabang scene memasang stempel; update() mem-pop tepat di
+  // backingStartMs (stamp-in), seek mundur menyembunyikan lagi.
   const scenes = readFileSync(new URL('../assets/js/scenes.js', import.meta.url), 'utf8');
   assert.equal((scenes.match(/const bk = backingEl\(line/g) || []).length, 8);
+  assert.match(scenes, /posMs >= backing\.startMs/);
+  assert.match(scenes, /classList\.toggle\('stamp-in', show\)/);
+  assert.doesNotMatch(scenes, /BACKING_OPACITY|backing-line/);
 });
 
 // --- Tempo adaptif per bagian (Like a Prayer) ---
@@ -1383,6 +1409,35 @@ check('tempo lokal regresi: Dinda/Bandung lambat, Back In Black cepat', () => {
   const bandung = prepareLines(parseLrc(
     "[00:23.39] P'ristiwa penting di masa laluku\n[00:42.50] Tak hanya sekali, ku merasa mesra\n[00:46.77] Berharap mentari terbit dari barat\n"));
   assert.equal(lineState(bandung, 33000).phase, 'interlude');
+});
+
+// --- Regangan kata ditahan tidak memaksakan "tellllll" ---
+check('stretch ditahan: batas keras, kata pendek lebih sopan', () => {
+  // Di akhir tahan + bagian paling lambat sekalipun, ekor tidak
+  // pernah lebih lebar dari ~2 huruf (tell -> telll).
+  for (const w of ['tell', 'you', 'home', 'prayer', 'kebahagiaan', 'a']) {
+    const s = heldStretch(w, 0.985, 1);
+    assert.ok(s <= HELD_STRETCH_CAP, `${w} stretch ${s}`);
+    assert.ok(s > 1.2, `${w} tetap terasa meregang ${s}`);
+  }
+  // Kata pendek/satu suku kata batasnya lebih kecil dari kata panjang.
+  assert.ok(heldStretch('tell', 0.985, 1) <= 1.6,
+    `tell ${heldStretch('tell', 0.985, 1)}`);
+  assert.ok(heldStretch('tell', 0.985, 1) < heldStretch('kebahagiaan', 0.985, 1));
+  // Tumbuh halus mengikuti progres, mulai dari 1, monoton.
+  assert.equal(heldStretch('tell', 0, 1), 1);
+  assert.ok(heldStretch('tell', 0.25, 0) < heldStretch('tell', 0.5, 0));
+  assert.ok(heldStretch('tell', 0.5, 0) < heldStretch('tell', 0.985, 0));
+  // Bagian lambat sedikit lebih meregang, tidak pernah lewat cap.
+  assert.ok(heldStretch('home', 0.985, 1) > heldStretch('home', 0.985, 0));
+  // Margin kompensasi sebanding regangan dan dibatasi.
+  assert.equal(heldStretchMarginEm(1), 0);
+  assert.ok(heldStretchMarginEm(HELD_STRETCH_CAP) <= 0.55);
+  assert.ok(heldStretchMarginEm(1.6) < heldStretchMarginEm(2.0));
+  // Jalur render memakai helper berbatas, bukan rumus lama 0,85+0,6.
+  const scenes = readFileSync(new URL('../assets/js/scenes.js', import.meta.url), 'utf8');
+  assert.match(scenes, /heldStretch\(line\.words\[active\]/);
+  assert.doesNotMatch(scenes, /0\.85 \+ 0\.6/);
 });
 
 console.log(`\n${passed} uji lulus.`);
