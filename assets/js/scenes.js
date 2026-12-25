@@ -1,4 +1,4 @@
-// Delapan scene brutalism berwarna gaya video referensi kinetic-
+// Empat belas scene brutalism berwarna gaya video referensi kinetic-
 // typography: warna bertabrakan memenuhi layar, tipografi raksasa,
 // border tebal, bayangan keras, sudut siku. Warna/scene berganti tepat
 // pada timing baris & kata, tapi perpindahannya menyilang halus
@@ -12,13 +12,22 @@
 
 import { wordState, countSyllables } from './lyrics.js';
 
+// Urutan diselang-seling lama/baru supaya variasi terasa sejak baris
+// pertama; rotasi per baris (index + seed) % 14 di app.js membuat
+// semua scene kebagian adil dalam satu putaran 14 baris.
 export const SCENE_NAMES = [
   'tunggal',    // Kata Tunggal raksasa
+  'marquee',    // Marquee Ticker papan bursa
   'koran',      // Dinding Koran ber-stabilo
+  'duet',       // Split Duet diagonal dua sisi
   'karaoke',    // Karaoke Putih
+  'vinyl',      // Vinyl Spin piringan berputar
   'inisial',    // Huruf Awal raksasa
+  'typewriter', // Typewriter monospace kertas bergaris
   'terowongan', // Terowongan persegi konsentris
+  'ghost',      // Outline Ghost kata garis tepi
   'dinding',    // Dinding Kata berulang
+  'stiker',     // Sticker Collage stiker miring
   'gradien',    // Gradien Jatuh bercahaya
   'tumpuk',     // Tumpuk bertingkat
 ];
@@ -56,6 +65,8 @@ export function contrastInk(hex) {
 const SCENE_ACCENTS = {
   koran: ['#ffe600', '#a6ff00', '#00e5ff', '#ffb3d9'],
   karaoke: ['#0018d8', '#e10600', '#c4006b', '#007a3d'],
+  // Kertas typewriter terang: aksen gelap supaya kata aktif terbaca.
+  typewriter: ['#0018d8', '#e10600', '#c4006b', '#007a3d'],
 };
 
 function applyPalette(root, palette) {
@@ -153,6 +164,62 @@ function wordSpans(line, className = 'word') {
   return { frag, spans };
 }
 
+// Span kata tanpa simpul teks spasi: untuk layout grid/flex/absolut
+// (duet, vinyl, stiker) di mana spasi teks jadi item anonim pengganggu.
+function wordSpansBare(line, className = 'word') {
+  return line.words.map((w, i) => {
+    const s = wordSpan(w, className);
+    s.dataset.i = i;
+    return s;
+  });
+}
+
+// --- Helper murni scene baru (bisa dites tanpa DOM) ---
+
+// Split Duet: kata bergantian sisi kiri/kanan mengikuti urutan nyanyi.
+export function duetSide(index) {
+  return index % 2 === 0 ? 'kiri' : 'kanan';
+}
+
+// Marquee Ticker: geser track supaya kata aktif di tengah band,
+// dibatasi supaya ujung track tidak lewat tepi band (tidak ada ruang
+// kosong, kata aktif tidak pernah terpotong).
+export function marqueeShift(activeCenter, trackWidth, bandWidth) {
+  if (![activeCenter, trackWidth, bandWidth].every(Number.isFinite)) return 0;
+  const min = Math.min(0, bandWidth - trackWidth);
+  return Math.max(min, Math.min(0, bandWidth / 2 - activeCenter));
+}
+
+// Vinyl Spin: sudut tiap kata mengelilingi lingkaran, sebanding
+// panjang kata + celah, mulai dari atas (-90°) searah jarum jam.
+// Kata panjang dapat busur lebih lebar, tidak saling menimpa.
+export function vinylAngles(words) {
+  const weights = words.map(w => Math.max(2, w.text.length) + 2);
+  const total = weights.reduce((a, b) => a + b, 0) || 1;
+  let acc = 0;
+  return weights.map(weight => {
+    const angle = -90 + ((acc + weight / 2) / total) * 360;
+    acc += weight;
+    return angle;
+  });
+}
+
+// Sticker Collage: rotasi/geser miring acak tapi DETERMINISTIK dari
+// (seed baris, indeks kata) — render ulang baris yang sama selalu
+// sama, tidak berkedip pindah posisi. Rotasi dibatasi ±8° supaya
+// tetap terbaca dan tidak menimpa tetangga (gap flex menampungnya).
+export function stickerTransform(index, seed = 0) {
+  let h = (seed * 2654435761 + index * 40503 + 12345) >>> 0;
+  h = (h ^ (h >> 13)) >>> 0;
+  h = (h * 1274126177) >>> 0;
+  const r1 = ((h >>> 8) % 1000) / 1000;
+  const r2 = ((h >>> 18) % 1000) / 1000;
+  return {
+    rotateDeg: Math.round((r1 * 16 - 8) * 10) / 10,
+    offsetVmin: Math.round((r2 * 1.6 - 0.8) * 100) / 100,
+  };
+}
+
 // Suara kedua/backing vocal (pilihan pemilik 2026-12-25, menggantikan
 // versi kecil-redup): stempel pop miring brutalist — kotak warna
 // kontras palet scene, border tebal, hard offset shadow, rotasi -6°,
@@ -199,9 +266,17 @@ export function renderScene(container, sceneName, ctx) {
     root.style.setProperty('--ink', '#0a0a0a');
     root.style.setProperty('--soft', sceneName === 'koran' ? '#555555' : '#666666');
   }
+  // Kertas typewriter terang tetap (identitas scene-nya); aksen kata
+  // aktif tetap berganti snap mengikuti timing.
+  if (sceneName === 'typewriter') {
+    root.style.setProperty('--bg', '#fff6df');
+    root.style.setProperty('--ink', '#141414');
+    root.style.setProperty('--soft', '#8a7f63');
+  }
   let spans = [];
-  let bigWord = null;   // kata raksasa (tunggal)
+  let bigWord = null;   // kata raksasa (tunggal, tengah vinyl)
   let bigLetter = null; // huruf awal raksasa (inisial)
+  let marquee = null;   // { band, track } untuk geser ticker
   // Baris backing-saja: stempelnya yang tampil, vokal utama
   // disembunyikan (CSS .backing-only) supaya tidak dobel.
   const backing = backingRenderInfo(line);
@@ -289,6 +364,109 @@ export function renderScene(container, sceneName, ctx) {
     const bk = backingEl(line);
     if (bk) root.appendChild(bk);
     if (nextLine) root.appendChild(el('div', 'context-line next', nextLine.text));
+  } else if (sceneName === 'marquee') {
+    // Papan bursa: strip ticker dekoratif atas/bawah berjalan terus,
+    // baris utama di band tengah bergeser mengikuti kata aktif
+    // (kata aktif selalu di tengah band, tidak terpotong).
+    const stripTop = el('div', 'marquee-strip', (line.text + ' • ').repeat(4));
+    stripTop.setAttribute('aria-hidden', 'true');
+    root.appendChild(stripTop);
+    const band = el('div', 'marquee-band');
+    const track = el('div', 'marquee-track');
+    track.style.fontSize = fit(line.words, 9);
+    spans = wordSpansBare(line, 'word marquee-word');
+    spans.forEach(s => track.appendChild(s));
+    band.appendChild(track);
+    root.appendChild(band);
+    marquee = { band, track };
+    const bk = backingEl(line);
+    if (bk) root.appendChild(bk);
+    const stripBottom = el('div', 'marquee-strip marquee-strip-rev',
+      (line.text + ' • ').repeat(4));
+    stripBottom.setAttribute('aria-hidden', 'true');
+    root.appendChild(stripBottom);
+  } else if (sceneName === 'duet') {
+    // Layar terbagi diagonal dua blok warna; kata bergantian sisi
+    // kiri/kanan sebagai chip kontras, urutan baca zigzag ke bawah.
+    const split = el('div', 'duet-split');
+    split.setAttribute('aria-hidden', 'true');
+    root.appendChild(split);
+    const grid = el('div', 'duet-grid');
+    grid.style.fontSize = fit(line.words, 8);
+    spans = wordSpansBare(line, 'word duet-word');
+    spans.forEach((s, i) => {
+      s.classList.add('duet-' + duetSide(i));
+      grid.appendChild(s);
+    });
+    root.appendChild(grid);
+    const bk = backingEl(line);
+    if (bk) root.appendChild(bk);
+  } else if (sceneName === 'vinyl') {
+    // Piringan hitam berputar lambat: kata-kata mengelilingi
+    // lingkaran (tegak, terbaca), kata aktif raksasa di tengah label.
+    const disc = el('div', 'vinyl-disc');
+    disc.setAttribute('aria-hidden', 'true');
+    root.appendChild(disc);
+    const ring = el('div', 'vinyl-ring');
+    ring.style.fontSize = fit(line.words, 5.5);
+    spans = wordSpansBare(line, 'word vinyl-word');
+    const angles = vinylAngles(line.words);
+    spans.forEach((s, i) => {
+      const a = angles[i].toFixed(1);
+      s.style.transform =
+        `translate(-50%, -50%) rotate(${a}deg) ` +
+        `translateY(calc(-1 * var(--vinyl-r))) rotate(${-a}deg)`;
+      ring.appendChild(s);
+    });
+    root.appendChild(ring);
+    bigWord = el('div', 'tunggal-word vinyl-center');
+    root.appendChild(bigWord);
+    const bk = backingEl(line);
+    if (bk) root.appendChild(bk);
+  } else if (sceneName === 'typewriter') {
+    // Mesin tik: monospace di kertas bergaris, kursor blok berkedip
+    // mengikuti kata aktif, kata belum dinyanyikan masih pudar.
+    if (prevLine) root.appendChild(el('div', 'context-line prev typewriter-context', prevLine.text));
+    const main = el('div', 'main-line typewriter-line');
+    // Monospace lebih lebar: kecilkan supaya baris panjang tetap muat.
+    main.style.fontSize = 'calc(' + fit(line.words, 8.5) + ' * 0.82)';
+    const got = wordSpans(line, 'word typewriter-word');
+    main.appendChild(got.frag);
+    spans = got.spans;
+    root.appendChild(main);
+    const bk = backingEl(line);
+    if (bk) root.appendChild(bk);
+    if (nextLine) root.appendChild(el('div', 'context-line next typewriter-context', nextLine.text));
+  } else if (sceneName === 'ghost') {
+    // Kata raksasa outline kosong; kata aktif terisi solid warna
+    // aksen, kata sudah dinyanyikan terisi redup.
+    const main = el('div', 'main-line ghost-line');
+    main.style.fontSize = fit(line.words, 12);
+    const got = wordSpans(line, 'word ghost-word');
+    main.appendChild(got.frag);
+    spans = got.spans;
+    root.appendChild(main);
+    const bk = backingEl(line);
+    if (bk) root.appendChild(bk);
+    if (nextLine) root.appendChild(el('div', 'context-line next', nextLine.text));
+  } else if (sceneName === 'stiker') {
+    // Kolase stiker: tiap kata stiker miring deterministik warna
+    // bergantian; kata aktif pop seperti stempel.
+    const collage = el('div', 'stiker-collage');
+    collage.style.fontSize = fit(line.words, 8.5);
+    spans = wordSpansBare(line, 'word stiker-word');
+    spans.forEach((s, i) => {
+      const bg = palette.accents[i % palette.accents.length];
+      s.style.setProperty('--stiker-bg', bg);
+      s.style.setProperty('--stiker-ink', contrastInk(bg));
+      const t = stickerTransform(i, (ctx.index || 0) + (ctx.seed || 0) * 31);
+      s.style.setProperty('--stiker-rot', t.rotateDeg + 'deg');
+      s.style.transform = `rotate(var(--stiker-rot)) translateY(${t.offsetVmin}vmin)`;
+      collage.appendChild(s);
+    });
+    root.appendChild(collage);
+    const bk = backingEl(line);
+    if (bk) root.appendChild(bk);
   } else { // tumpuk
     const stack = el('div', 'tier-stack');
     if (prevLine) stack.appendChild(el('div', 'tier tier-prev', prevLine.text));
@@ -391,10 +569,22 @@ export function renderScene(container, sceneName, ctx) {
           bigInner = wordSpan(w, 'tunggal-inner');
           bigTail = bigInner.querySelector('.held-tail');
           bigWord.appendChild(bigInner);
-          bigWord.style.fontSize = fit([w], 26);
+          // Tengah vinyl label piringan: lebih kecil dari tunggal
+          // supaya tetap di dalam lingkaran.
+          bigWord.style.fontSize = fit([w], sceneName === 'vinyl' ? 13 : 26);
         }
         bigWord.classList.toggle('held', active >= 0 && state.held);
         bigWord.classList.toggle('pending', active < 0);
+      }
+      if (marquee) {
+        // Ticker bergeser halus (transisi CSS) menengahkan kata
+        // aktif; sebelum kata pertama track diam di awal.
+        const s = active >= 0 ? spans[active] : null;
+        const shift = s
+          ? marqueeShift(s.offsetLeft + s.offsetWidth / 2,
+              marquee.track.scrollWidth, marquee.band.clientWidth)
+          : 0;
+        marquee.track.style.transform = `translateX(${shift}px)`;
       }
       if (bigLetter && active >= 0) {
         bigLetter.textContent = (line.words[active].text[0] || '•').toUpperCase();
