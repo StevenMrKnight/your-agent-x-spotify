@@ -25,18 +25,18 @@ Delapan scene brutalism berwarna bergantian otomatis tiap baris lirik — warna 
 7. **Gradien Jatuh bercahaya** — gradien warna jatuh, kata aktif bercahaya.
 8. **Tumpuk bertingkat** — baris sebelum/aktif/sesudah sebagai tingkat blok bergeser dengan bayangan keras.
 
-Saat intro atau jeda instrumental panjang, lirik tidak membeku redup: tampil layar hidup berisi judul lagu, countdown ke baris berikutnya, dan preview barisnya.
+Saat intro atau jeda instrumental panjang, lirik tidak membeku redup: tampil layar hidup berisi judul lagu, countdown ke baris berikutnya, dan preview barisnya. Dan saat lagu habis, ada screen penutup khusus — judul dan artis raksasa dengan stempel **SELESAI** — yang langsung berganti ke lirik begitu lagu berikutnya mulai, atau kembali ke lirik kalau kamu seek mundur / memutar ulang lagu yang sama.
 
 ## Cara pakai
 
-**Coba langsung:** [stevenmrknight.github.io/your-agent-x-spotify](https://stevenmrknight.github.io/your-agent-x-spotify/) — tanpa install, tanpa server lokal.
+**Coba langsung:** [victormossdoom.github.io/your-agent-x-spotify](https://victormossdoom.github.io/your-agent-x-spotify/) — tanpa install, tanpa server lokal.
 
 Kamu butuh aplikasi Spotify Developer milikmu sendiri (gratis) supaya halaman ini boleh membaca lagu yang sedang diputar di akunmu. Sekali setup, setelah itu tinggal buka halamannya.
 
 1. Buka [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard), login, lalu **Create app**. Nama dan deskripsi bebas.
 2. Di pengaturan aplikasi, tambahkan **Redirect URI** yang persis sama dengan alamat halaman ini:
    - Jalan lokal: `http://127.0.0.1:5500/` (sesuaikan port server lokalmu; Spotify hanya mengizinkan `127.0.0.1` untuk HTTP, bukan `localhost`)
-   - Versi live di atas: `https://stevenmrknight.github.io/your-agent-x-spotify/`
+   - Versi live di atas: `https://victormossdoom.github.io/your-agent-x-spotify/`
    - GitHub Pages milikmu sendiri: `https://<username>.github.io/your-agent-x-spotify/`
 3. Salin **Client ID** aplikasinya.
 4. Buka halaman visualizer, tempel Client ID, klik **Hubungkan ke Spotify**, setujui izinnya.
@@ -80,7 +80,7 @@ assets/js/app.js            orkestrasi: polling, render loop, kalibrasi
 assets/js/spotify.js        auth PKCE + Spotify Web API
 assets/js/sync.js           jam epoch + kalibrasi (murni, teruji)
 assets/js/lyrics.js         LRCLIB: parse, pilih kandidat, timing kata
-assets/js/scenes.js         render delapan scene + interlude hidup
+assets/js/scenes.js         render delapan scene + interlude hidup + screen lagu habis
 tests/run-tests.mjs         uji logika: node tests/run-tests.mjs
 docs/screenshots/           ilustrasi scene untuk README
 ```
