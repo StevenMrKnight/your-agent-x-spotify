@@ -109,6 +109,38 @@ body {
 .context-line.prev { margin-bottom: 4vh; }
 .context-line.next { margin-top: 4vh; }
 
+/* Suara kedua/backing vocal: kecil (~40% vokal utama) dan redup di
+   bawah vokal utama, aliran normal (bukan absolute) supaya tidak
+   menimpa kata aktif dan tidak terpotong di desktop/mobile. */
+.backing-line {
+  margin-top: 2.5vh;
+  font-size: clamp(13px, 3.6vmin, 36px);
+  font-weight: 800;
+  line-height: 1.25;
+  text-transform: uppercase;
+  color: var(--soft);
+  opacity: 0.55;
+  max-width: 88vw;
+  overflow-wrap: break-word;
+  position: relative;
+}
+/* Di dalam kotak baris (terowongan/dinding/tumpuk/inisial): ukuran
+   relatif 0,4em dari font baris utama, warna mengikuti kotak. */
+.backing-inline {
+  margin-top: 0.35em;
+  font-size: 0.4em;
+  color: inherit;
+  max-width: 100%;
+}
+.backing-koran { text-align: left; margin-top: 0; padding-bottom: 1.4vmin; }
+/* Baris backing-saja: seluruh baris kecil (skala JS) dan redup. */
+.scene.backing-only .main-line,
+.scene.backing-only .tier-active,
+.scene.backing-only .inisial-body,
+.scene.backing-only .tunggal-strip { opacity: 0.55; }
+.scene.backing-only .tunggal-word { opacity: 0.55; }
+.scene.backing-only .inisial-letter { opacity: 0.55; }
+
 /* 1. Kata Tunggal raksasa */
 .tunggal-word {
   position: relative;
