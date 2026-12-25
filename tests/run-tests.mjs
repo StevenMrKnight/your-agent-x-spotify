@@ -7,9 +7,10 @@ import {
   isLongVowelWord, WORD_CROSSFADE_MS, cleanTrackTitle, detectVersion,
   primaryArtist, searchVariants, plainLyricsToLines, scaleLines,
   shouldCacheLyrics, lyricsRetryDelayMs, fetchLyrics,
-  isDegenerateWordLine, sanitizeWordLines,
+  isDegenerateWordLine, sanitizeWordLines, WORD_HOLD_MARGIN_MS,
 } from '../assets/js/lyrics.js';
 import { SCENE_NAMES, PALETTES, paletteFor, contrastInk } from '../assets/js/scenes.js';
+import { TrackController, createPoller, isTrackEnded } from '../assets/js/track-controller.js';
 
 let passed = 0;
 function check(name, fn) {
@@ -60,27 +61,30 @@ check('pause membekukan, resume tidak melompat', () => {
   assert.ok(Math.abs(clock.positionMs(t0 + 63000) - 33000) < 50);
 });
 
-check('offset jam bersih: latensi 550ms + skew 2 dtk -> error ~0', () => {
+check('offset jam bersih: latensi 550ms + skew 2 dtk -> tidak pernah mendahului', () => {
   // Jam server 2 dtk di depan client. Request dikirim client 100000,
   // server mengambil data di tengah jalan (client 100275 = server
   // 102275), respons diterima client 100550. Setengah latensi TIDAK
   // boleh masuk ke offset/posisi (dulu lirik mendahului vokal).
   const est = new ClockOffsetEstimator();
   const offset = est.addSample({ sentMs: 100000, receivedMs: 100550, serverMs: 102275 });
-  assert.ok(Math.abs(offset - 2000) < 1, `offset ${offset}`);
+  // Estimasi di 62% perjalanan: offset sedikit di bawah skew sebenarnya
+  // (telat tipis), tidak pernah di atasnya (mendahului vokal).
+  assert.ok(offset < 2000 && offset > 1900, `offset ${offset}`);
   // Sampel lambat & asimetris berikutnya tidak menggeser sampel terbaik.
   est.addSample({ sentMs: 200000, receivedMs: 201200, serverMs: 202900 });
-  assert.ok(Math.abs(est.offsetMs - 2000) < 1, `offset setelah sampel lambat ${est.offsetMs}`);
+  assert.ok(Math.abs(est.offsetMs - offset) < 1, `offset setelah sampel lambat ${est.offsetMs}`);
   // Timestamp basi (snapshot beku 75 dtk) ditolak, bukan dianggap skew.
   assert.equal(est.addSample({ sentMs: 300000, receivedMs: 300400, serverMs: 227200 }), null);
-  assert.ok(Math.abs(est.offsetMs - 2000) < 1);
-  // Posisi akhir tepat: progress 10000 saat server 102275; 1 dtk setelah
-  // respons diterima (client 101550) posisi harus 11275, bukan +275 lagi.
+  assert.ok(Math.abs(est.offsetMs - offset) < 1);
+  // Posisi akhir: progress 10000 saat server 102275; 1 dtk setelah
+  // respons diterima posisi sejati 11275. Posisi tampil boleh telat
+  // tipis (<100 ms) tapi tidak boleh mendahului.
   const clock = new SyncClock();
   clock.setClockOffset(est.offsetMs);
   clock.ingest({ uri: 'u', progressMs: 10000, timestampMs: 102275, isPlaying: true, durationMs: 200000, receivedAtMs: 100550 });
-  assert.ok(Math.abs(clock.positionMs(101550) - 11275) < 1,
-    `posisi ${clock.positionMs(101550)}`);
+  const shownPos = clock.positionMs(101550);
+  assert.ok(shownPos <= 11275 && shownPos > 11175, `posisi ${shownPos}`);
 });
 
 check('drift kecil 300ms dikoreksi halus ~1 dtk, monoton tidak mundur', () => {
@@ -99,17 +103,23 @@ check('drift kecil 300ms dikoreksi halus ~1 dtk, monoton tidak mundur', () => {
   // Setelah ~1 dtk koreksi tuntas: posisi = 10700 + 1000 persis.
   assert.ok(Math.abs(clock.positionMs(t0 + 2000) - 11700) < 5,
     `posisi setelah koreksi ${clock.positionMs(t0 + 2000)}`);
-  // Arah sebaliknya (posisi sebenarnya 300 ms lebih maju) juga tuntas
-  // dan monoton.
+  // Arah sebaliknya (posisi sebenarnya 300 ms lebih maju): koreksi
+  // memajukan posisi dibatasi laju <=1,15x supaya kata ditahan tidak
+  // dikejar, jadi tuntas lebih lambat (~3 dtk) tapi tetap monoton.
   clock.ingest({ uri: 'u', progressMs: 12000, timestampMs: t0 + 2000, isPlaying: true, durationMs: 200000, receivedAtMs: t0 + 2000 });
   prev = -Infinity;
-  for (let dt = 0; dt <= 2000; dt += 50) {
+  let prevT = t0 + 2000;
+  for (let dt = 0; dt <= 4000; dt += 50) {
     const pos = clock.positionMs(t0 + 2000 + dt);
     assert.ok(pos >= prev, `posisi mundur (maju) di +${dt}ms`);
-    prev = pos;
+    if (prev > -Infinity) {
+      const rate = (pos - prev) / (t0 + 2000 + dt - prevT);
+      assert.ok(rate <= 1.16, `laju koreksi maju ${rate}x di +${dt}ms`);
+    }
+    prev = pos; prevT = t0 + 2000 + dt;
   }
-  assert.ok(Math.abs(clock.positionMs(t0 + 3000) - 13000) < 5,
-    `posisi setelah koreksi maju ${clock.positionMs(t0 + 3000)}`);
+  assert.ok(Math.abs(clock.positionMs(t0 + 5000) - 15000) < 5,
+    `posisi setelah koreksi maju ${clock.positionMs(t0 + 5000)}`);
 });
 
 check('ganti URI = ganti lagu, judul sama tidak masalah', () => {
@@ -250,6 +260,62 @@ check('kandidat: outlier timestamp kalah dari konsensus', () => {
     assert.equal(picked.lines[0].words[1].startMs, 40370 + 800);
   });
 
+  check('Washing Machine Heart: baris gabungan tidak dijangkarkan ke sub-baris', () => {
+    // Record asli: lyricsfile satu baris gabungan mulai 7580, syncedLyrics
+    // memecahnya [00:07.75] "Toss your dirty shoes" / [00:09.72] "In my
+    // washing machine heart". Pasangan gabungan-vs-pecahan dulu memicu
+    // re-anchor palsu: baris pertama tampil 9470, semua kata bergeser.
+    const rest = [13110, 16500, 20500, 24500, 28500];
+    const hybrid = {
+      id: 21, duration: 128, hasWordSync: true,
+      syncedLyrics: '[00:07.75] Toss your dirty shoes\n[00:09.72] In my washing machine heart\n' +
+        rest.map((ms, i) => `${fmt(ms + 80)} baris ${i + 1}`).join('\n'),
+      lyricsfile: 'lines:\n' +
+        '  - text: "Toss your dirty shoes in my washing machine heart"\n' +
+        '    start_ms: 7580\n    end_ms: 12500\n    words:\n' +
+        '      - text: "Toss"\n        start_ms: 7580\n' +
+        '      - text: "heart"\n        start_ms: 11000\n' +
+        rest.map((ms, i) =>
+          `  - text: "baris ${i + 1}"\n    start_ms: ${ms}\n    end_ms: ${ms + 2000}\n    words:\n` +
+          `      - text: "baris"\n        start_ms: ${ms}\n` +
+          `      - text: "${i + 1}"\n        start_ms: ${ms + 800}`).join('\n'),
+    };
+    const split = {
+      id: 22, duration: 128, hasWordSync: false,
+      syncedLyrics: '[00:07.75] Toss your dirty shoes\n[00:09.72] In my washing machine heart\n' +
+        rest.map((ms, i) => `${fmt(ms + 80)} baris ${i + 1}`).join('\n'),
+    };
+    const picked = selectCandidate([split, hybrid], 128000);
+    assert.equal(picked.wordSync, true);
+    assert.equal(picked.lines[0].startMs, 7580); // bukan 9470
+    assert.equal(picked.lines[0].words[0].startMs, 7580);
+    assert.equal(picked.lines[1].startMs, 13110); // tidak ikut bergeser
+  });
+
+  check('geser sistematis kandidat terpilih dikoreksi ke konsensus', () => {
+    const base = [10000, 16000, 22000, 28000, 34000, 40000, 46000, 52000];
+    const picked = selectCandidate([
+      lineCand(1, 200, base),
+      lineCand(2, 200, base.map(ms => ms + 60)),
+      lineCand(3, 201, base.map(ms => ms - 60)),
+      wordCand(4, 200, base.map(ms => ms + 600)), // word-sync tapi telat tetap
+    ], 200000);
+    assert.equal(picked.wordSync, true);
+    assert.equal(picked.consensusShiftMs, -570); // median konsensus 10030
+    assert.equal(picked.lines[0].startMs, 10030);
+    assert.equal(picked.lines[0].words[1].startMs, 10830);
+  });
+
+  check('geser kecil/tidak konsisten tidak dikoreksi', () => {
+    const base = [10000, 16000, 22000, 28000, 34000, 40000, 46000, 52000];
+    const picked = selectCandidate([
+      lineCand(1, 200, base),
+      wordCand(2, 200, base.map(ms => ms + 80)),
+    ], 200000);
+    assert.equal(picked.lines[0].startMs, 10080);
+    assert.equal(picked.consensusShiftMs, undefined);
+  });
+
   check('Dinda Sped Up: versi sped-up tetap tertolak walau word-sync', () => {
     const base = [15730, 19160, 21050, 24750, 31300, 36860, 43000, 49000, 55000, 61000, 67000, 73000];
     const sped = base.map(ms => Math.round(ms * 0.92)); // menyimpang progresif
@@ -351,7 +417,7 @@ check('kalibrasi per URI + bias global, tap jauh diabaikan', () => {
 });
 
 // --- Kata ditahan: highlight menetap, tidak loncat duluan ---
-check('kata ditahan tetap aktif sampai start kata berikutnya persis', () => {
+check('kata ditahan tetap aktif sampai start kata berikutnya + margin', () => {
   // "you" ditahan 1,8 dtk, baru "too" — selama suara "you" masih
   // terdengar, highlight tidak boleh pindah.
   const lines = prepareLines([{
@@ -367,7 +433,9 @@ check('kata ditahan tetap aktif sampai start kata berikutnya persis', () => {
   assert.equal(activeWordIndex(line, 10000), 0);
   assert.equal(activeWordIndex(line, 11000), 0);
   assert.equal(activeWordIndex(line, 11799), 0); // belum pindah
-  assert.equal(activeWordIndex(line, 11800), 1); // pindah tepat pada start
+  assert.equal(activeWordIndex(line, 11800), 0); // tepat di start pun masih ditahan (margin)
+  assert.equal(activeWordIndex(line, 11800 + WORD_HOLD_MARGIN_MS - 1), 0);
+  assert.equal(activeWordIndex(line, 11800 + WORD_HOLD_MARGIN_MS), 1); // baru pindah
 });
 
 check('isian kata ditahan mengikuti durasi tahan, tidak selesai lebih awal', () => {
@@ -383,9 +451,11 @@ check('isian kata ditahan mengikuti durasi tahan, tidak selesai lebih awal', () 
   const nearEnd = wordState(line, 1799);
   assert.equal(nearEnd.index, 0);
   assert.ok(nearEnd.progress < 1, 'isian belum 100% sebelum kata berikutnya mulai');
-  const next = wordState(line, 1800);
+  const atStart = wordState(line, 1800);
+  assert.equal(atStart.index, 0); // margin: "you" masih aktif di start "too"
+  assert.ok(atStart.progress < 1);
+  const next = wordState(line, 1800 + WORD_HOLD_MARGIN_MS);
   assert.equal(next.index, 1);
-  assert.equal(next.progress, 0);
   assert.equal(WORD_CROSSFADE_MS, 240); // menyilang halus, bukan potong kasar
 });
 
@@ -614,5 +684,247 @@ check('kandidat mayoritas degenerat setara line-only dalam pemilihan', () => {
   assert.equal(mixed.lines[0].words, null);
   assert.ok(mixed.lines[1].words.length === 5);
 });
+
+// --- Regresi 2026-12-25: highlight loncat + lirik tidak terganti ---
+check('bias global positif tidak memajukan lagu belum terkalibrasi', () => {
+  const mem = new Map();
+  const storage = { getItem: k => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
+  const store = new CalibrationStore(storage);
+  // Kalibrasi +800 ms di lagu A (jam tertinggal di lagu itu).
+  assert.equal(store.calibrate('uri-a', 9200, [10000, 14000]), 800);
+  assert.equal(store.offsetFor('uri-a'), 800); // per lagu tetap berlaku
+  assert.equal(store.offsetFor('uri-dinda'), 0); // lagu lain TIDAK dimajukan
+});
+
+check('offset jam tidak melompat mendadak antar sampel', () => {
+  const est = new ClockOffsetEstimator();
+  est.addSample({ sentMs: 0, receivedMs: 400, serverMs: 248 }); // offset ~0
+  const before = est.offsetMs;
+  // Sampel berikutnya mengklaim offset +2 dtk: hanya boleh bergerak 150 ms.
+  est.addSample({ sentMs: 1000, receivedMs: 1400, serverMs: 3248 });
+  assert.ok(est.offsetMs - before <= 150, `lompatan offset ${est.offsetMs - before}ms`);
+});
+
+check('fallback: start kata selain pertama tidak lebih awal dari estimasi frasa', () => {
+  const lines = prepareLines(parseLrc(
+    '[00:10.00] i will always love you too tonight\n[00:16.00] next line here now\n'));
+  const raw = distributeWords('i will always love you too tonight', 6000 * 0.88);
+  lines[0].words.forEach((w, i) => {
+    assert.ok(w.startMs >= 10000 + raw[i].startOffsetMs,
+      `kata ${w.text} mulai ${w.startMs}, estimasi ${10000 + raw[i].startOffsetMs}`);
+    if (i > 0) assert.ok(w.startMs > lines[0].words[i - 1].startMs);
+  });
+  // kata "you" dapat waktu tahan ekstra sebelum "too"
+  const you = lines[0].words.find(w => w.text === 'you');
+  assert.ok(you.durationMs > 500, `durasi you fallback ${you.durationMs}ms`);
+});
+
+await (async () => {
+  const tick = () => new Promise(r => setTimeout(r, 0));
+  const bib = { uri: 'spotify:track:08mG3Y1vljYA6bvDt4Wqkj', name: 'Back In Black', artist: 'AC/DC', durationMs: 256000, progressMs: 50000, timestampMs: 1000, isPlaying: true };
+  const dindaPaused = { uri: 'spotify:track:0YxZwR2nJViImRcbNpDQDj', name: 'Dinda', artist: 'MASDO', durationMs: 211000, progressMs: 43743, timestampMs: 2000, isPlaying: false };
+  const lyricFor = (text) => ({ lines: [{ startMs: 1000, endMs: 5000, text, words: null }], wordSync: false });
+
+  // 1) Back In Black -> Dinda saat PAUSE: lirik wajib terganti.
+  {
+    const ctrl = new TrackController({
+      fetchLyricsFn: async (t) => lyricFor(t.name === 'Dinda' ? 'Apa kabar Dinda' : 'Back in black'),
+    });
+    assert.equal(ctrl.handleSnapshot(bib), true);
+    await tick(); await tick();
+    assert.equal(ctrl.currentLines[0].text, 'Back in black');
+    assert.equal(ctrl.handleSnapshot(dindaPaused), true);
+    // lirik lama hilang seketika, bukan menunggu fetch
+    assert.equal(ctrl.currentLines, null);
+    assert.equal(ctrl.lyricsStatus, 'loading');
+    await tick(); await tick();
+    assert.equal(ctrl.currentTrack.name, 'Dinda');
+    assert.equal(ctrl.currentLines[0].text, 'Apa kabar Dinda');
+    passed++; console.log('ok - Back In Black -> Dinda saat pause mengganti lirik');
+  }
+
+  // 2) Fetch lagu lama yang lambat tidak menimpa lagu baru.
+  {
+    let resolveBib;
+    const ctrl = new TrackController({
+      fetchLyricsFn: (t) => t.name === 'Dinda'
+        ? Promise.resolve(lyricFor('Apa kabar Dinda'))
+        : new Promise(r => { resolveBib = () => r(lyricFor('Back in black')); }),
+    });
+    ctrl.handleSnapshot(bib);
+    ctrl.handleSnapshot(dindaPaused);
+    await tick(); await tick();
+    assert.equal(ctrl.currentLines[0].text, 'Apa kabar Dinda');
+    resolveBib(); // fetch Back In Black baru selesai belakangan
+    await tick(); await tick();
+    assert.equal(ctrl.currentTrack.name, 'Dinda');
+    assert.equal(ctrl.currentLines[0].text, 'Apa kabar Dinda');
+    passed++; console.log('ok - fetch lambat lagu lama tidak menimpa lagu baru');
+  }
+
+  // 3) Fetch gagal -> missing + retry terjadwal; retry lagu lama batal.
+  {
+    const timers = [];
+    let calls = 0;
+    const ctrl = new TrackController({
+      fetchLyricsFn: async (t) => {
+        calls++;
+        if (t.name === 'Dinda' && calls < 3) throw new Error('jaringan');
+        return lyricFor(t.name);
+      },
+      setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+      clearTimeout: () => {},
+    });
+    ctrl.handleSnapshot(dindaPaused);
+    await tick(); await tick();
+    assert.equal(ctrl.lyricsStatus, 'missing');
+    assert.equal(timers.length, 1);
+    timers[0].fn(); // retry pertama gagal lagi
+    await tick(); await tick();
+    assert.equal(ctrl.lyricsStatus, 'missing');
+    timers[1].fn(); // retry kedua berhasil
+    await tick(); await tick();
+    assert.equal(ctrl.lyricsStatus, 'ready');
+    assert.equal(ctrl.currentLines[0].text, 'Dinda');
+    passed++; console.log('ok - fetch lirik gagal dicoba ulang sampai berhasil');
+  }
+
+  // 4) Snapshot kosong lalu lagu yang sama kembali: lirik dimuat ulang.
+  {
+    let fetches = 0;
+    const ctrl = new TrackController({
+      fetchLyricsFn: async (t) => { fetches++; return lyricFor(t.name); },
+    });
+    ctrl.handleSnapshot(bib);
+    await tick(); await tick();
+    assert.equal(ctrl.currentLines[0].text, 'Back In Black');
+    assert.equal(ctrl.handleNoTrack(), true);
+    assert.equal(ctrl.currentTrack, null);
+    assert.equal(ctrl.handleSnapshot(bib), true); // dianggap ganti lagu lagi
+    await tick(); await tick();
+    assert.equal(ctrl.currentLines[0].text, 'Back In Black');
+    passed++; console.log('ok - snapshot kosong mereset identitas lagu');
+  }
+
+  // 5) Poller: tidak ada poll paralel, trigger saat jalan = susulan,
+  //    urutan respons tidak terbalik, error tidak menghentikan jadwal.
+  {
+    const order = [];
+    let releaseFirst;
+    let call = 0;
+    const timers = [];
+    const poller = createPoller(async () => {
+      call++;
+      const mine = call;
+      order.push('start' + mine);
+      if (mine === 1) await new Promise(r => { releaseFirst = r; });
+      if (mine === 2) throw new Error('poll gagal');
+      order.push('end' + mine);
+    }, 1000, {
+      setTimeout: (fn, ms) => { timers.push(fn); return timers.length; },
+      clearTimeout: () => {},
+    });
+    poller.start();
+    poller.triggerNow(); // saat poll 1 jalan: digabung, bukan paralel
+    poller.triggerNow();
+    assert.deepEqual(order, ['start1']);
+    releaseFirst();
+    await tick(); await tick();
+    // poll susulan (ke-2) jalan setelah poll 1 selesai, errornya tidak
+    // membunuh penjadwal: timer berikutnya tetap dipasang.
+    assert.deepEqual(order, ['start1', 'end1', 'start2']);
+    assert.equal(timers.length, 1);
+    timers[0]();
+    await tick(); await tick();
+    assert.deepEqual(order, ['start1', 'end1', 'start2', 'start3', 'end3']);
+    poller.stop();
+    passed++; console.log('ok - poller anti tumpang-tindih + tahan error');
+  }
+
+  // 6) Lagu habis: posisi mencapai durasi -> screen penutup; pause di
+  //    tengah bukan lagu habis; histeresis tidak berkedip di ujung.
+  {
+    assert.equal(isTrackEnded({ positionMs: 256000, durationMs: 256000, playing: true }), true);
+    assert.equal(isTrackEnded({ positionMs: 255000, durationMs: 256000, playing: true }), false);
+    assert.equal(isTrackEnded({ positionMs: 50000, durationMs: 256000, playing: false }), false);
+    const ctrl = new TrackController({ fetchLyricsFn: async (t) => lyricFor(t.name) });
+    ctrl.handleSnapshot({ ...bib, progressMs: 255500, isPlaying: true });
+    await tick(); await tick();
+    assert.equal(ctrl.endedTrack, null); // belum habis
+    ctrl.notePlayback(256000, true); // posisi mencapai durasi
+    assert.equal(ctrl.endedTrack.name, 'Back In Black');
+    assert.equal(ctrl.endedTrack.artist, 'AC/DC');
+    ctrl.notePlayback(255200, true); // koreksi drift kecil: tidak berkedip
+    assert.equal(ctrl.endedTrack.name, 'Back In Black');
+    passed++; console.log('ok - lagu habis saat posisi mencapai durasi');
+  }
+
+  // 7) Playback berhenti di akhir (pause di ujung) -> screen penutup;
+  //    pause di tengah tidak memicu.
+  {
+    const ctrl = new TrackController({ fetchLyricsFn: async (t) => lyricFor(t.name) });
+    ctrl.handleSnapshot(dindaPaused); // pause 43743/211000: tengah lagu
+    await tick(); await tick();
+    assert.equal(ctrl.endedTrack, null);
+    ctrl.handleSnapshot({ ...dindaPaused, progressMs: 210800, isPlaying: false });
+    assert.equal(ctrl.endedTrack.name, 'Dinda');
+    // Spotify mereset progress ke 0 saat antrean selesai: screen
+    // penutup tetap tampil, bukan kembali ke lirik/pesan kosong.
+    ctrl.handleSnapshot({ ...dindaPaused, progressMs: 0, isPlaying: false });
+    assert.equal(ctrl.endedTrack.name, 'Dinda');
+    passed++; console.log('ok - berhenti di akhir memicu screen penutup, pause tengah tidak');
+  }
+
+  // 8) Snapshot kosong sesudah lagu selesai -> screen penutup tetap;
+  //    snapshot kosong di tengah lagu -> bukan lagu habis.
+  {
+    const ctrl = new TrackController({ fetchLyricsFn: async (t) => lyricFor(t.name) });
+    ctrl.handleSnapshot({ ...bib, progressMs: 254800, isPlaying: true });
+    await tick(); await tick();
+    ctrl.notePlayback(254900, true); // 1,1 dtk sebelum habis, masih playing
+    assert.equal(ctrl.endedTrack, null);
+    assert.equal(ctrl.handleNoTrack(), true); // 204 sesudah selesai
+    assert.equal(ctrl.currentTrack, null);
+    assert.equal(ctrl.endedTrack.name, 'Back In Black');
+    assert.equal(ctrl.handleNoTrack(), false); // kosong lagi: tetap tampil
+    assert.equal(ctrl.endedTrack.name, 'Back In Black');
+
+    const mid = new TrackController({ fetchLyricsFn: async (t) => lyricFor(t.name) });
+    mid.handleSnapshot(bib); // playing di 50000/256000
+    await tick(); await tick();
+    mid.notePlayback(51000, true);
+    mid.handleNoTrack(); // Spotify dihentikan di tengah lagu
+    assert.equal(mid.endedTrack, null);
+    passed++; console.log('ok - snapshot kosong sesudah selesai mempertahankan screen penutup');
+  }
+
+  // 9) Lagu berikutnya mulai -> screen penutup langsung lepas ke lirik
+  //    lagu baru; replay/seek mundur lagu yang sama -> kembali lirik.
+  {
+    const ctrl = new TrackController({
+      fetchLyricsFn: async (t) => lyricFor(t.name === 'Dinda' ? 'Apa kabar Dinda' : 'Back in black'),
+    });
+    ctrl.handleSnapshot({ ...bib, progressMs: 256000, isPlaying: false });
+    await tick(); await tick();
+    assert.equal(ctrl.endedTrack.name, 'Back In Black');
+    assert.equal(ctrl.handleSnapshot(dindaPaused), true); // lagu berikutnya
+    assert.equal(ctrl.endedTrack, null);
+    await tick(); await tick();
+    assert.equal(ctrl.currentLines[0].text, 'Apa kabar Dinda');
+
+    // Replay lagu yang sama dari screen penutup.
+    ctrl.handleSnapshot({ ...dindaPaused, progressMs: 211000, isPlaying: false });
+    assert.equal(ctrl.endedTrack.name, 'Dinda');
+    ctrl.notePlayback(3000, true); // diputar lagi dari awal
+    assert.equal(ctrl.endedTrack, null);
+    // Seek mundur saat pause juga kembali ke lirik.
+    ctrl.handleSnapshot({ ...dindaPaused, progressMs: 210900, isPlaying: false });
+    assert.equal(ctrl.endedTrack.name, 'Dinda');
+    ctrl.handleSnapshot({ ...dindaPaused, progressMs: 120000, isPlaying: false });
+    assert.equal(ctrl.endedTrack, null);
+    passed++; console.log('ok - lagu berikutnya/replay/seek mundur melepas screen penutup');
+  }
+})();
+
 
 console.log(`\n${passed} uji lulus.`);
