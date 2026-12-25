@@ -125,26 +125,36 @@ function wordSpans(line, className = 'word') {
   return { frag, spans };
 }
 
-// Suara kedua/backing vocal (pilihan pemilik 2026-12-25): tampil
-// kecil (~40% ukuran vokal utama) dan redup (opacity 0,55) di bawah
-// vokal utama, di semua scene — tidak dihapus, tidak sama besar.
-// Baris backing-saja: baris utamanya sendiri yang mengecil+meredup,
-// tanpa elemen pendamping ganda.
-export const BACKING_SIZE_RATIO = 0.4;
-export const BACKING_OPACITY = 0.55;
+// Suara kedua/backing vocal (pilihan pemilik 2026-12-25, menggantikan
+// versi kecil-redup): stempel pop miring brutalist — kotak warna
+// kontras palet scene, border tebal, hard offset shadow, rotasi -6°,
+// uppercase tebal — yang pop masuk (scale 1,4 -> 1, ~220 ms) tepat
+// saat backing mulai dinyanyikan (backingStartMs). Posisinya di aliran
+// layout sesudah vokal utama, rata pojok bawah, jadi ruangnya
+// tereservasi dan tidak menimpa vokal utama di desktop/mobile.
+// Baris backing-saja juga stempel (vokal utamanya disembunyikan CSS
+// supaya tidak dobel). Highlight/timing utama tidak berubah.
+export const BACKING_STAMP_ROTATE_DEG = -6;
+export const BACKING_STAMP_POP_MS = 220;
 export function backingRenderInfo(line) {
   if (!line || !line.backingText) {
-    return { show: false, text: null, only: false, mainScale: 1 };
+    return { show: false, text: null, only: false, startMs: null };
   }
-  if (line.backingOnly) {
-    return { show: false, text: line.backingText, only: true, mainScale: 0.45 };
-  }
-  return { show: true, text: `(${line.backingText})`, only: false, mainScale: 1 };
+  return {
+    show: true,
+    text: `(${line.backingText})`,
+    only: !!line.backingOnly,
+    startMs: Number.isFinite(line.backingStartMs)
+      ? line.backingStartMs
+      : (line.startMs ?? 0),
+  };
 }
 function backingEl(line, extraClass = '') {
   const info = backingRenderInfo(line);
   if (!info.show) return null;
-  return el('div', 'backing-line ' + extraClass, info.text);
+  const stamp = el('div', 'backing-stamp ' + extraClass, info.text);
+  stamp.setAttribute('aria-label', 'suara kedua: ' + line.backingText);
+  return stamp;
 }
 
 // Render satu scene untuk satu baris. ctx: { line, prevLine, nextLine,
@@ -164,12 +174,11 @@ export function renderScene(container, sceneName, ctx) {
   let spans = [];
   let bigWord = null;   // kata raksasa (tunggal)
   let bigLetter = null; // huruf awal raksasa (inisial)
-  // Baris backing-saja tampil kecil redup; baris campuran mendapat
-  // elemen backing pendamping di bawah vokal utama.
+  // Baris backing-saja: stempelnya yang tampil, vokal utama
+  // disembunyikan (CSS .backing-only) supaya tidak dobel.
   const backing = backingRenderInfo(line);
   if (backing.only) root.classList.add('backing-only');
-  const fit = (words, base) =>
-    Math.max(2.6, fitVmin(words, base) * backing.mainScale) + 'vmin';
+  const fit = (words, base) => Math.max(2.6, fitVmin(words, base)) + 'vmin';
 
   if (sceneName === 'tunggal') {
     // Satu kata memenuhi layar, berganti snap per kata dinyanyikan.
@@ -190,7 +199,7 @@ export function renderScene(container, sceneName, ctx) {
     main.appendChild(got.frag);
     spans = got.spans;
     root.appendChild(main);
-    const bk = backingEl(line, 'backing-koran');
+    const bk = backingEl(line);
     if (bk) root.appendChild(bk);
     if (nextLine) root.appendChild(el('div', 'koran-context', nextLine.text));
   } else if (sceneName === 'karaoke') {
@@ -212,7 +221,9 @@ export function renderScene(container, sceneName, ctx) {
     const got = wordSpans(line);
     body.appendChild(got.frag);
     spans = got.spans;
-    const bk = backingEl(line, 'backing-inline');
+    // Di dalam body, di bawah kata utama: aliran normal, tidak
+    // menimpa huruf raksasa maupun kata utama.
+    const bk = backingEl(line, 'backing-stamp-inisial');
     if (bk) body.appendChild(bk);
     root.appendChild(body);
   } else if (sceneName === 'terowongan') {
@@ -224,9 +235,9 @@ export function renderScene(container, sceneName, ctx) {
     const got = wordSpans(line);
     main.appendChild(got.frag);
     spans = got.spans;
-    const bk = backingEl(line, 'backing-inline');
-    if (bk) main.appendChild(bk);
+    const bk = backingEl(line);
     root.appendChild(main);
+    if (bk) root.appendChild(bk);
   } else if (sceneName === 'dinding') {
     const wall = el('div', 'word-wall');
     wall.setAttribute('aria-hidden', 'true');
@@ -237,9 +248,9 @@ export function renderScene(container, sceneName, ctx) {
     const got = wordSpans(line);
     main.appendChild(got.frag);
     spans = got.spans;
-    const bk = backingEl(line, 'backing-inline');
-    if (bk) main.appendChild(bk);
+    const bk = backingEl(line);
     root.appendChild(main);
+    if (bk) root.appendChild(bk);
   } else if (sceneName === 'gradien') {
     const main = el('div', 'main-line gradien-line');
     main.style.fontSize = fit(line.words, 11);
@@ -258,13 +269,14 @@ export function renderScene(container, sceneName, ctx) {
     const got = wordSpans(line);
     tier.appendChild(got.frag);
     spans = got.spans;
-    const bk = backingEl(line, 'backing-inline');
-    if (bk) tier.appendChild(bk);
+    const bk = backingEl(line);
     stack.appendChild(tier);
     if (nextLine) stack.appendChild(el('div', 'tier tier-next', nextLine.text));
     root.appendChild(stack);
+    if (bk) root.appendChild(bk);
   }
 
+  const stamp = root.querySelector('.backing-stamp');
   mountScene(container, root);
 
   // Render ringan: elemen ekor huruf di-cache sekali, keadaan kata
@@ -278,7 +290,17 @@ export function renderScene(container, sceneName, ctx) {
   let cached = null; // { index, startMs, endMs, held, durationMs }
   let lastBucket = -1;
   let lastMargin = '';
+  let stampShown = false;
   return function update(posMs) {
+    // Stempel pop tepat saat backing mulai dinyanyikan; sebelum itu
+    // ruangnya tereservasi tapi tak terlihat, seek mundur menyembunyikan.
+    if (stamp) {
+      const show = posMs >= backing.startMs;
+      if (show !== stampShown) {
+        stampShown = show;
+        stamp.classList.toggle('stamp-in', show);
+      }
+    }
     let state;
     if (cached && posMs >= cached.startMs && posMs < cached.endMs) {
       const raw = (posMs - cached.startMs) / cached.durationMs;

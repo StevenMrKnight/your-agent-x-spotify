@@ -614,11 +614,12 @@ export async function fetchLyrics(track, fetchFn = fetch) {
 // ---------- suara kedua / backing vocal ----------
 // Di banyak lagu ada dua suara: vokal utama + backing vocal yang di
 // lirik ditulis dalam kurung, mis. Back In Black "Well, I'm back
-// (I'm back)". Pemilik memilih (2026-12-25) suara kedua tetap tampil,
-// tapi kecil dan redup di bawah vokal utama — bukan dihapus, bukan
-// sama besar berebut highlight. Jadi bagian dalam kurung dipisahkan
-// dari baris utama: kata backing tidak ikut timing/highlight utama,
-// dan scene menampilkannya sebagai teks pendamping.
+// (I'm back)". Pemilik memilih (2026-12-25) suara kedua tampil
+// sebagai stempel pop miring brutalist saat backing mulai
+// dinyanyikan (menggantikan versi kecil-redup) — bukan dihapus,
+// bukan sama besar berebut highlight. Jadi bagian dalam kurung
+// dipisahkan dari baris utama: kata backing tidak ikut
+// timing/highlight utama, scene menampilkannya sebagai stempel.
 // Kurung yang BUKAN suara dinyanyikan tidak dipisahkan: anotasi versi/
 // kredit seperti "(feat. X)", "(Remastered 2011)", "(Live)", penanda
 // pengulangan "(x2)", dan kurung tak seimbang dibiarkan apa adanya.
@@ -636,8 +637,8 @@ function cleanLyricText(t) {
 // Pisahkan teks baris menjadi { main, backing, backingOnly }.
 // backing = gabungan isi kurung yang dinyanyikan (tanpa kurungnya),
 // atau null bila tidak ada. Baris yang seluruhnya dalam kurung:
-// main kosong, backingOnly true — scene menampilkannya kecil redup
-// sebagai baris backing.
+// main kosong, backingOnly true — scene menampilkannya sebagai
+// stempel backing saja.
 export function splitBackingVocals(text) {
   const raw = String(text ?? '');
   const groups = [];
@@ -857,13 +858,14 @@ export function prepareLines(rawLines) {
     const nextStart = lines[i + 1] ? lines[i + 1].startMs : null;
     const gap = nextStart !== null ? nextStart - l.startMs : 4000;
     // Suara kedua dipisahkan: timing/highlight hanya vokal utama.
-    // Baris backing-saja: kata-katanya tetap disiapkan (highlight
-    // lembut di teks kecil redup), ditandai backingOnly.
+    // Baris backing-saja: kata-katanya tetap disiapkan, ditandai
+    // backingOnly; scene menampilkannya sebagai stempel saja.
     const split = splitBackingVocals(l.text);
     const mainText = split.backingOnly ? split.backing : split.main;
     let sungEndMs;
+    let mainEndMs = null; // akhir vokal utama (highlight berhenti di sini)
     let words;
-    let backingStartMs = null;
+    let backingStartMs = split.backingOnly ? l.startMs : null;
     if (l.words && l.words.length) {
       let pool = l.words;
       if (split.backing && !split.backingOnly) {
@@ -881,9 +883,15 @@ export function prepareLines(rawLines) {
         ? l.endMs
         : Math.min(l.startMs + gap, words[words.length - 1].startMs + 600);
       // Kata utama terakhir selesai saat backing mulai, bukan
-      // direntangkan menelan durasi suara kedua.
-      if (backingStartMs !== null && backingStartMs > words[words.length - 1].startMs) {
-        sungEndMs = Math.min(sungEndMs, backingStartMs);
+      // direntangkan menelan durasi suara kedua; tapi barisnya tetap
+      // aktif sampai backing selesai supaya stempel pop-nya terlihat
+      // selama sahutan berbunyi.
+      mainEndMs = sungEndMs;
+      if (backingStartMs !== null && !split.backingOnly &&
+          backingStartMs > words[words.length - 1].startMs) {
+        mainEndMs = Math.min(sungEndMs, backingStartMs);
+        sungEndMs = Math.max(sungEndMs, backingStartMs + 400);
+        if (nextStart !== null) sungEndMs = Math.min(sungEndMs, nextStart);
       }
     } else {
       let sungDur;
@@ -902,6 +910,19 @@ export function prepareLines(rawLines) {
       if (marker) sungDur = Math.min(sungDur, marker - l.startMs);
       sungDur = Math.round(sungDur);
       sungEndMs = l.startMs + sungDur;
+      // Rentang nyanyi dibagi vokal utama vs sahutan backing menurut
+      // suku kata: stempel pop muncul saat backing mulai (akhir
+      // vokal utama), baris aktif sampai sahutan selesai.
+      let mainDur = sungDur;
+      if (split.backing && !split.backingOnly) {
+        const sylOf = t => t.split(/\s+/).reduce((a, w) => a + countSyllables(w), 0);
+        const mainSyl = Math.max(1, sylOf(split.main));
+        const backSyl = Math.max(1, sylOf(split.backing));
+        const share = Math.max(0.45, Math.min(0.85, mainSyl / (mainSyl + backSyl)));
+        mainDur = Math.round(sungDur * share);
+        backingStartMs = l.startMs + mainDur;
+      }
+      mainEndMs = l.startMs + mainDur;
       // Estimasi fallback cenderung memajukan kata berikutnya sebelum
       // vokal benar-benar pindah (kata ditahan terpotong). Start kata
       // selain kata pertama digeser mundur tipis di dalam rentang
@@ -911,13 +932,13 @@ export function prepareLines(rawLines) {
       // supaya highlight tidak tertinggal, lagu lambat sampai 90 ms.
       // Hanya kata vokal utama yang didistribusikan; backing tidak
       // ikut merebut durasi/highlight.
-      const rawWords = distributeWords(mainText, sungDur, { msPerSyllable: localRate });
+      const rawWords = distributeWords(mainText, mainDur, { msPerSyllable: localRate });
       const maxShift = 25 + 75 * slow;
       const shiftFrac = 0.12 + 0.13 * slow;
       words = rawWords.map((w, wi) => {
         if (wi === 0) return { text: w.text, startMs: l.startMs + w.startOffsetMs };
         const nextOffset = wi + 1 < rawWords.length
-          ? rawWords[wi + 1].startOffsetMs : sungDur;
+          ? rawWords[wi + 1].startOffsetMs : mainDur;
         const shift = Math.min(maxShift, Math.max(0, (nextOffset - w.startOffsetMs) * shiftFrac));
         return { text: w.text, startMs: Math.round(l.startMs + w.startOffsetMs + shift) };
       });
@@ -927,7 +948,7 @@ export function prepareLines(rawLines) {
     // panjang ditandai "held" — highlight menetap di sana selama vokal
     // menahannya, tidak loncat duluan ke kata berikutnya.
     words = words.map((w, wi) => {
-      const endMs = wi + 1 < words.length ? words[wi + 1].startMs : sungEndMs;
+      const endMs = wi + 1 < words.length ? words[wi + 1].startMs : (mainEndMs ?? sungEndMs);
       const durationMs = Math.max(0, endMs - w.startMs);
       const phraseEnd = /[,;:!?…]$/.test(w.text) || wi === words.length - 1;
       return {
@@ -947,12 +968,14 @@ export function prepareLines(rawLines) {
       startMs: l.startMs,
       sungEndMs,
       // text = vokal utama (konteks/preview/dinding kata tidak
-      // mengulang backing); backingText ditampilkan kecil redup
-      // di bawahnya oleh scene. Baris backing-saja: text = backing.
+      // mengulang backing); backingText ditampilkan scene sebagai
+      // stempel pop mulai backingStartMs. Baris backing-saja:
+      // text = backing, stempelnya yang tampil.
       text: mainText,
       mainText: split.backingOnly ? '' : split.main,
       backingText: split.backing,
       backingOnly: split.backingOnly,
+      backingStartMs: split.backing ? backingStartMs : null,
       words,
       nextStartMs: nextStart,
       localMsPerSyllable: Math.round(localRate),
