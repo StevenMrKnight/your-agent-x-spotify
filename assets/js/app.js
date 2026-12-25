@@ -10,7 +10,7 @@ import {
 } from './track-controller.js';
 import {
   SCENE_NAMES, renderScene, renderInterlude, renderEnded, renderSplash,
-  renderMessage, paletteFor,
+  renderMessage, paletteFor, countdownBoundaryMs,
 } from './scenes.js';
 import {
   beginLogin, handleCallback, isConnected, currentlyPlaying, setPlaying,
@@ -52,6 +52,13 @@ const controller = new TrackController({
     // sudah mulai supaya tidak menunda lirik.
     splashUri = snap && snap.uri;
     splashUntilMs = performance.now() + SPLASH_MS;
+  },
+  // Lirik tiba (cache/fetch): gambar segera di posisi saat ini pada
+  // frame berikutnya, bukan menunggu poll berikutnya; kunci render
+  // dan cache fase direset supaya countdown/lirik langsung tampil.
+  onLyricsReady: () => {
+    renderedKey = '';
+    cachedLineState = null;
   },
 });
 
@@ -198,11 +205,17 @@ function lineStateCached(lines, pos) {
     if (untilMs <= pos) untilMs = lines[idx].sungEndMs + 1;
   } else if (state.phase === 'waiting' && lines[idx + 1]) {
     untilMs = lines[idx + 1].startMs - 2000;
+    // Cache tidak boleh menahan angka countdown: batas jatuh tepat
+    // di pergantian detik countdown berikutnya.
+    untilMs = Math.min(untilMs, countdownBoundaryMs(lines[idx + 1].startMs, pos));
   } else if (state.phase === 'preview' && lines[idx]) {
     untilMs = lines[idx].startMs;
   } else if (state.phase === 'interlude') {
     const next = lines[state.nextIndex];
-    if (next) untilMs = next.startMs - 2000;
+    if (next) {
+      untilMs = Math.min(next.startMs - 2000,
+        countdownBoundaryMs(next.startMs, pos));
+    }
   }
   cachedLineState = { lines, fromMs: pos, untilMs, state };
   return state;
@@ -251,6 +264,7 @@ function render() {
       splashUntilMs,
       positionMs: posNow + calibrationOffset(currentTrack.uri),
       firstLineStartMs: firstStart,
+      lyricsReady: lyricsStatus === 'ready',
     });
     if (show) {
       const key = 'splash:' + currentTrack.uri;

@@ -155,10 +155,15 @@ export function createPoller(pollFn, intervalMs, timers = {}) {
 // sudah mencapai/melewati baris pertama (lagu dibuka di tengah, atau
 // intro sangat pendek), splash dipersingkat/dilewati seketika.
 export const SPLASH_MS = 1200;
-export function shouldShowSplash({ nowMs, splashUntilMs, positionMs, firstLineStartMs }) {
+export function shouldShowSplash({ nowMs, splashUntilMs, positionMs, firstLineStartMs, lyricsReady }) {
   if (!Number.isFinite(splashUntilMs) || nowMs >= splashUntilMs) return false;
-  if (Number.isFinite(firstLineStartMs) && Number.isFinite(positionMs) &&
-      positionMs >= firstLineStartMs - 150) return false;
+  if (Number.isFinite(firstLineStartMs) && Number.isFinite(positionMs)) {
+    if (positionMs >= firstLineStartMs - 150) return false;
+    // Splash tidak menahan countdown intro: begitu lirik siap dan
+    // baris pertama masih >2 dtk lagi (fase countdown), splash lepas
+    // dan angka hitung mundur tampil bergerak.
+    if (lyricsReady && firstLineStartMs - positionMs > 2000) return false;
+  }
   return true;
 }
 
@@ -170,6 +175,12 @@ export class TrackController {
     this.setT = deps.setTimeout || setTimeout;
     this.clearT = deps.clearTimeout || clearTimeout;
     this.onTrackChanged = deps.onTrackChanged || (() => {});
+    // Dipanggil sinkron begitu lirik lagu tampil siap (cache/fetch),
+    // supaya render langsung menggambar di posisi saat ini — tidak
+    // menunggu poll berikutnya (laporan: pembaruan lirik delay).
+    this.onLyricsReady = deps.onLyricsReady || (() => {});
+    this.nowFn = deps.nowFn || (() => Date.now());
+    this.lastLyricsLatencyMs = null; // ganti lagu -> lirik siap
     this.cache = new Map(); // uri -> { lines, wordSync, plain } (hanya berhasil)
     this.currentTrack = null;
     this.currentLines = null;
@@ -255,6 +266,7 @@ export class TrackController {
       this.endedTrack = null;
       this.lastPlayback = null;
       this.clearT(this.retryTimer);
+      this.lyricsRequestedAtMs = this.nowFn();
       this.onTrackChanged(snap);
       this.loadLyrics(snap);
     } else {
@@ -312,6 +324,12 @@ export class TrackController {
     if (prepared && prepared.lines.length) {
       this.currentLines = prepared.lines;
       this.lyricsStatus = 'ready';
+      if (Number.isFinite(this.lyricsRequestedAtMs)) {
+        this.lastLyricsLatencyMs = this.nowFn() - this.lyricsRequestedAtMs;
+      }
+      // Render segera di frame ini juga (pemanggil mereset kunci
+      // render + melepas splash bila countdown/lirik sudah jalan).
+      this.onLyricsReady(this.currentTrack);
     } else {
       this.currentLines = null;
       this.lyricsStatus = 'missing';

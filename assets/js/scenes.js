@@ -338,6 +338,21 @@ export function renderScene(container, sceneName, ctx) {
   };
 }
 
+// Detik countdown intro/interlude pada posisi tertentu. Dipakai
+// renderInterlude DAN kunci cache render di app.js, supaya cache
+// fase tidak menahan angka countdown: batas cache jatuh tepat di
+// pergantian detik countdown.
+export function countdownSeconds(nextStartMs, posMs) {
+  if (!Number.isFinite(nextStartMs) || !Number.isFinite(posMs)) return null;
+  return Math.ceil(Math.max(0, nextStartMs - posMs) / 1000);
+}
+// Posisi saat angka countdown berikutnya berubah (batas cache).
+export function countdownBoundaryMs(nextStartMs, posMs) {
+  const sec = countdownSeconds(nextStartMs, posMs);
+  if (sec === null || sec <= 0) return Infinity;
+  return nextStartMs - (sec - 1) * 1000;
+}
+
 // Layar hidup untuk intro/interlude panjang: judul lagu, countdown ke
 // baris berikutnya, preview barisnya — bukan baris redup membeku.
 // ctx: { trackName, artist, nextLine, nextStartMs, index, seed }
@@ -371,9 +386,8 @@ export function renderInterlude(container, ctx = {}) {
   mountScene(container, root);
   let lastSec = -1;
   return function update(posMs) {
-    if (ctx.nextStartMs === null || ctx.nextStartMs === undefined) return;
-    const remainMs = Math.max(0, ctx.nextStartMs - posMs);
-    const sec = Math.ceil(remainMs / 1000);
+    const sec = countdownSeconds(ctx.nextStartMs, posMs);
+    if (sec === null) return;
     if (sec !== lastSec) {
       lastSec = sec;
       countdown.textContent = sec > 0 ? String(sec) : '';

@@ -24,24 +24,43 @@
 // mundur) dan tidak pernah membengkok jauh dari 1.00x. Seek besar tetap
 // butuh dua poll sepakat; poll outlier tunggal tetap dibuang.
 
-// Snapshot playing yang timestamp-nya sangat tua DAN tidak konsisten
-// (progress 0, atau progress+umur melewati durasi) adalah snapshot basi:
-// Spotify belum mengaktifkan device-nya (laporan 2026-12-25: No
-// Surprises PLAYING progress 0, timestamp ~234 dtk tua). Epoch dari
-// snapshot seperti itu salah kunci — posisi melompat ke akhir lagu /
-// screen lagu habis palsu — jadi ditandai basi, posisi ditahan di
-// progressMs, dan pemanggil memverifikasi ulang cepat. Snapshot beku
-// normal (progress di tengah, timestamp menua) BUKAN basi: ekstrapolasi
-// epoch-nya memang benar.
-export const STALE_SNAPSHOT_AGE_MS = 20000;
+// Snapshot playing hanya basi bila MUSTAHIL secara aritmetika:
+// progress+umur melewati durasi+margin wajar, atau timestamp berada
+// jauh di masa depan. Timestamp tua saja BUKAN basi: timestamp adalah
+// waktu perubahan state terakhir, jadi progress 0 dengan timestamp
+// 150 dtk tua pada lagu 231 dtk (Chamber Of Reflection, laporan
+// 2026-12-25) adalah epoch valid — lagu mulai 150 dtk lalu dan
+// posisinya memang ~150 dtk. Aturan lama (progress 0 + umur >20 dtk
+// = basi) membuat lirik lagu seperti itu delay sebesar umur snapshot
+// dan countdown intro salah. Sebaliknya No Surprises (progress 0,
+// umur ~234 dtk, durasi 229 dtk) mustahil masih playing di lagu itu:
+// epoch-nya salah kunci — posisi melompat ke akhir lagu / screen
+// lagu habis palsu. TAPI posisi juga tidak boleh DIBEKUKAN di
+// progressMs: laporan lanjutan pemilik, hitung mundur intro tidak jalan
+// padahal lagu sudah terputar, karena posisi ditahan selama snapshot
+// segar belum datang (bisa lama bila Spotify tidak dibuka). Jadi lagu
+// basi di-anchor provisional: posisi terakhir yang diketahui
+// (progressMs) pada saat snapshot diterima, lalu jam lokal
+// mengekstrapolasinya 1.00x selama playing — countdown bergerak tiap
+// detik. Snapshot segar berikutnya mengoreksi epoch provisional ke
+// epoch sebenarnya secara halus (kontinu, tanpa lompat kasar).
+// Snapshot beku normal (progress di tengah, timestamp menua) BUKAN
+// basi: ekstrapolasi epoch-nya memang benar.
+// Margin wajar di atas durasi sebelum snapshot dinyatakan mustahil
+// (latensi request + derau jam). Kecil saja: No Surprises hanya
+// melewati durasinya ~5 dtk dan harus tetap tertangkap basi.
+export const STALE_DURATION_MARGIN_MS = 2000;
+// Timestamp sejauh ini di masa depan tidak bisa dijelaskan skew jam
+// wajar (estimator offset juga menolak sampel >30 dtk).
+export const STALE_FUTURE_MS = 30000;
 export function isStaleSnapshot(snap, clockOffsetMs = 0) {
   if (!snap || !snap.isPlaying) return false;
   if (!Number.isFinite(snap.timestampMs) || !Number.isFinite(snap.receivedAtMs)) return false;
   const ageMs = (snap.receivedAtMs + clockOffsetMs) - snap.timestampMs;
-  if (ageMs <= STALE_SNAPSHOT_AGE_MS) return false;
+  if (ageMs < -STALE_FUTURE_MS) return true;
   const progress = snap.progressMs || 0;
-  if (progress === 0) return true;
-  return snap.durationMs > 0 && progress + ageMs > snap.durationMs + 5000;
+  return snap.durationMs > 0 &&
+    progress + ageMs > snap.durationMs + STALE_DURATION_MARGIN_MS;
 }
 
 export const SEEK_TOLERANCE_MS = 400;
@@ -105,6 +124,10 @@ export class SyncClock {
     this.clockOffsetMs = 0; // server - client, dari ClockOffsetEstimator
     this.correction = null; // { fromEpochMs, toEpochMs, startMs, durationMs }
     this.stale = false; // snapshot terakhir basi: epoch belum terkunci
+    // Epoch provisional dari snapshot basi: anchor lokal (progressMs
+    // saat diterima) yang diekstrapolasi jam lokal supaya posisi &
+    // countdown tetap bergerak; dikoreksi halus saat snapshot segar.
+    this.provisional = false;
   }
 
   // Tidak ada lagu: identitas direset supaya snapshot berikutnya selalu
@@ -117,6 +140,7 @@ export class SyncClock {
     this.pendingSeekEpochMs = null;
     this.correction = null;
     this.stale = false;
+    this.provisional = false;
   }
 
   setClockOffset(offsetMs) {
@@ -139,7 +163,7 @@ export class SyncClock {
     return c.fromEpochMs + (c.toEpochMs - c.fromEpochMs) * s;
   }
 
-  startCorrection(toEpochMs, nowMs) {
+  startCorrection(toEpochMs, nowMs, maxDurationMs = Infinity) {
     const fromEpochMs = this.effectiveEpochMs(nowMs);
     const drift = toEpochMs - fromEpochMs;
     // Durasi sebanding drift: kemiringan epoch maksimum smoothstep
@@ -149,9 +173,20 @@ export class SyncClock {
     // jauh lebih lambat: laju posisi maksimum 1,15x, supaya kata yang
     // sedang ditahan tidak dikejar dan ditinggal sebelum suaranya pindah.
     // Koreksi yang menahan posisi boleh lebih cepat (laju minimum 0,55x).
-    const durationMs = drift < 0
+    let durationMs = drift < 0
       ? Math.max(1000, Math.abs(drift) * 10)
       : Math.max(1000, Math.abs(drift) / 0.3);
+    // Pemulihan dari anchor provisional (snapshot basi): posisi bisa
+    // meleset detik-detik, menunggu koreksi 1,15x berarti lirik salah
+    // lama. Durasi dibatasi supaya konvergen dalam ~2,5 dtk, tetap
+    // kontinu (tanpa lompat kasar). Untuk drift positif (posisi harus
+    // mundur) durasi minimal dijaga >=1,7x drift agar posisi tetap
+    // monoton maju, tidak berbalik arah.
+    if (Number.isFinite(maxDurationMs)) {
+      durationMs = Math.min(durationMs, maxDurationMs);
+      if (drift > 0) durationMs = Math.max(durationMs, Math.min(drift * 1.7, 10000));
+      durationMs = Math.max(600, durationMs);
+    }
     this.correction = { fromEpochMs, toEpochMs, startMs: nowMs, durationMs };
   }
 
@@ -176,11 +211,17 @@ export class SyncClock {
       this.correction = null;
       this.playing = !!snap.isPlaying;
       this.stale = stale;
-      if (this.playing && !stale) this.epochMs = impliedEpoch;
-      else {
-        // Basi: jangan kunci epoch salah. Posisi ditahan di progressMs
-        // sampai snapshot segar berikutnya mengunci epoch sebenarnya;
-        // identitas lagu tetap berganti supaya lirik/splash jalan.
+      this.provisional = false;
+      if (this.playing && stale) {
+        // Basi tapi lagu jalan: anchor provisional dari posisi
+        // terakhir yang diketahui pada jam lokal saat diterima.
+        // Posisi/countdown bergerak 1.00x, tidak membeku menunggu
+        // Spotify dibuka; snapshot segar mengoreksinya halus.
+        this.epochMs = (now + this.clockOffsetMs) - snap.progressMs;
+        this.provisional = true;
+      } else if (this.playing) {
+        this.epochMs = impliedEpoch;
+      } else {
         this.epochMs = null;
         this.pausedPosMs = snap.progressMs;
       }
@@ -189,9 +230,22 @@ export class SyncClock {
     }
 
     if (stale) {
-      // Lagu sama, snapshot basi: epoch yang sudah terkunci jangan
-      // ditimpa data tua. Pemanggil verifikasi ulang cepat.
+      // Lagu sama, snapshot basi: epoch terkunci/provisional jangan
+      // ditimpa data tua dan jangan di-anchor ulang (itu membekukan/
+      // mengulang countdown). Ekstrapolasi lokal jalan terus;
+      // pemanggil verifikasi ulang cepat.
       this.stale = true;
+      if (!this.playing) {
+        // Snapshot basi bilang playing padahal jam berhenti (pause
+        // tanpa snapshot segar): hidupkan lagi dari posisi terakhir
+        // terpercaya supaya countdown bergerak.
+        this.playing = true;
+        this.epochMs = (now + this.clockOffsetMs) - this.pausedPosMs;
+        this.provisional = true;
+      } else if (this.epochMs === null) {
+        this.epochMs = (now + this.clockOffsetMs) - snap.progressMs;
+        this.provisional = true;
+      }
       return ev;
     }
     this.stale = false;
@@ -202,6 +256,24 @@ export class SyncClock {
       this.pausedPosMs = snap.progressMs;
       this.pendingSeekEpochMs = null;
       this.correction = null;
+      this.provisional = false;
+      return ev;
+    }
+
+    if (this.provisional && this.epochMs !== null) {
+      // Snapshot segar pertama sesudah basi: koreksi epoch provisional
+      // ke epoch sebenarnya secara halus & kontinu — posisi tidak
+      // melompat kasar, konvergen <=~2,5 dtk (drift positif monoton).
+      this.playing = true;
+      this.provisional = false;
+      this.pendingSeekEpochMs = null;
+      if (Math.abs(impliedEpoch - this.effectiveEpochMs(now)) > DRIFT_DEADBAND_MS) {
+        this.startCorrection(impliedEpoch, now, 2500);
+      } else {
+        this.epochMs = impliedEpoch;
+        this.correction = null;
+      }
+      ev.resumed = true;
       return ev;
     }
 
