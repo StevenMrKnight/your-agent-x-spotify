@@ -383,6 +383,39 @@ export function renderInterlude(container, ctx = {}) {
   };
 }
 
+// Screen penutup saat lagu habis: judul + artis raksasa, stempel
+// SELESAI, equalizer yang mereda turun — bukan lirik lama membeku,
+// bukan pesan kosong. Warna bertabrakan sama seperti scene lain,
+// masuk menyilang halus, reduced-motion mematikan animasinya.
+// ctx: { trackName, artist, seed }
+export function renderEnded(container, ctx = {}) {
+  const palette = paletteFor(5, ctx.seed || 0);
+  const root = el('div', 'scene scene-ended');
+  applyPalette(root, palette);
+  const wall = el('div', 'ended-wall', 'SELESAI • '.repeat(16));
+  wall.setAttribute('aria-hidden', 'true');
+  root.appendChild(wall);
+  root.appendChild(el('div', 'interlude-tag ended-tag', '♪ lagu habis'));
+  if (ctx.trackName) {
+    const title = el('div', 'ended-title', ctx.trackName);
+    const words = ctx.trackName.split(/\s+/).map(text => ({ text }));
+    title.style.fontSize = fitVmin(words, 12) + 'vmin';
+    root.appendChild(title);
+  }
+  if (ctx.artist) root.appendChild(el('div', 'interlude-artist ended-artist', ctx.artist));
+  root.appendChild(el('div', 'ended-stamp', 'SELESAI'));
+  const bars = el('div', 'eq-bars ended-bars');
+  bars.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < 18; i++) {
+    const bar = el('span', 'eq-bar');
+    bar.style.animationDelay = (i * 0.07) + 's';
+    bars.appendChild(bar);
+  }
+  root.appendChild(bars);
+  mountScene(container, root);
+  return () => {};
+}
+
 // Teks keadaan (memuat / tidak ada lirik / preview baris berikutnya):
 // blok brutalist terbaca, bukan teks redup.
 export function renderMessage(container, text, className = '', ctx = {}) {

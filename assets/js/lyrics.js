@@ -511,6 +511,24 @@ export function lyricsRetryDelayMs(attempt) {
   return [6000, 15000, 30000, 60000][Math.min(attempt, 3)];
 }
 
+// Satu request LRCLIB tidak boleh menggantung selamanya: tanpa timeout,
+// fetch yang macet membuat lirik lagu baru tidak pernah tampil (terasa
+// seperti lirik lagu sebelumnya tidak terganti).
+export const LRCLIB_TIMEOUT_MS = 6000;
+async function fetchJsonWithTimeout(fetchFn, url, headers) {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), LRCLIB_TIMEOUT_MS) : null;
+  try {
+    const res = await fetchFn(url, { headers, signal: ctrl ? ctrl.signal : undefined });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function fetchLyrics(track, fetchFn = fetch) {
   const headers = { 'User-Agent': 'VictorXSpotify/1.0 (open-source lyric visualizer)' };
   const candidates = [];
@@ -532,14 +550,14 @@ export async function fetchLyrics(track, fetchFn = fetch) {
       artist_name: variant.artist,
       track_name: variant.title,
     });
-    try {
-      const res = await fetchFn(`${LRCLIB}/get?${params}&duration=${dur}`, { headers });
-      if (res.ok) add(await res.json());
-    } catch { /* lanjut ke search varian ini */ }
-    try {
-      const res = await fetchFn(`${LRCLIB}/search?${params}`, { headers });
-      if (res.ok) for (const c of await res.json()) add(c);
-    } catch { /* pakai yang sudah ada, coba varian berikutnya */ }
+    // get + search varian ini paralel: lagu tanpa word-sync (mis. Dinda)
+    // tidak lagi menunggu dua request berurutan per varian.
+    const [got, found] = await Promise.all([
+      fetchJsonWithTimeout(fetchFn, `${LRCLIB}/get?${params}&duration=${dur}`, headers),
+      fetchJsonWithTimeout(fetchFn, `${LRCLIB}/search?${params}`, headers),
+    ]);
+    add(got);
+    if (Array.isArray(found)) for (const c of found) add(c);
     const picked = selectCandidate(candidates, track.durationMs, { version });
     // Word-sync sinkron sudah cukup; lirik polos/per-baris masih boleh
     // ditingkatkan varian berikutnya, jadi lanjut mencari.
@@ -651,10 +669,19 @@ export function prepareLines(rawLines) {
       const marker = endMarkers.find(m => m > l.startMs && (nextStart === null || m < nextStart));
       if (marker) sungDur = Math.min(sungDur, marker - l.startMs);
       sungEndMs = l.startMs + sungDur;
-      words = distributeWords(l.text, sungDur).map(w => ({
-        text: w.text,
-        startMs: l.startMs + w.startOffsetMs,
-      }));
+      // Estimasi fallback cenderung memajukan kata berikutnya sebelum
+      // vokal benar-benar pindah (kata ditahan terpotong). Start kata
+      // selain kata pertama digeser mundur tipis di dalam rentang
+      // nyanyi yang sama: kata yang ditahan dapat waktu ekstra,
+      // transisi tidak pernah lebih awal dari estimasi frasanya.
+      const rawWords = distributeWords(l.text, sungDur);
+      words = rawWords.map((w, wi) => {
+        if (wi === 0) return { text: w.text, startMs: l.startMs + w.startOffsetMs };
+        const nextOffset = wi + 1 < rawWords.length
+          ? rawWords[wi + 1].startOffsetMs : sungDur;
+        const shift = Math.min(90, Math.max(0, (nextOffset - w.startOffsetMs) * 0.25));
+        return { text: w.text, startMs: l.startMs + w.startOffsetMs + shift };
+      });
     }
     // Tiap kata tahu kapan ia benar-benar selesai: start kata berikutnya,
     // atau akhir nyanyi baris untuk kata terakhir. Kata yang durasinya
@@ -704,6 +731,14 @@ export const HELD_WORD_MS = 600;
 // Transisi menyilang antar kata aktif ~240 ms (bukan potong tiba-tiba,
 // bukan steps kasar): kata lama memudar keluar, kata baru masuk easing.
 export const WORD_CROSSFADE_MS = 240;
+// Margin tahan transisi kata: highlight pindah ke kata berikutnya pada
+// start-nya + margin ini, bukan tepat di start. Timestamp kata dan jam
+// lagu punya ketidakpastian puluhan ms; tanpa margin, ketidakpastian
+// yang mengarah maju membuat highlight loncat dari kata yang masih
+// ditahan ("youuu" -> "too") sebelum suaranya pindah. 70 ms cukup
+// menutup ketidakpastian itu tanpa terasa telat (crossfade 240 ms
+// dimulai sesudahnya). Kata pertama baris tidak kena margin.
+export const WORD_HOLD_MARGIN_MS = 70;
 
 // Kata aktif pindah tepat pada start kata berikutnya — tidak antisipatif,
 // tidak ada lead yang memajukannya. Selama vokal masih menahan kata ini,
@@ -712,7 +747,8 @@ export function activeWordIndex(line, posMs) {
   if (!line || !line.words) return -1;
   let idx = -1;
   for (let i = 0; i < line.words.length; i++) {
-    if (posMs >= line.words[i].startMs) idx = i;
+    const effectiveStart = line.words[i].startMs + (i > 0 ? WORD_HOLD_MARGIN_MS : 0);
+    if (posMs >= effectiveStart) idx = i;
     else break;
   }
   return idx;
@@ -733,7 +769,12 @@ export function wordState(line, posMs) {
   // Isian bergerak sepanjang durasi tahan; dibatasi <100% sampai kata
   // berikutnya benar-benar mulai, supaya tidak terasa "sudah selesai"
   // selagi suara kata ini masih terdengar.
-  const progress = posMs >= endMs ? 1 : Math.max(0, Math.min(0.985, raw));
+  // Selama kata berikutnya belum aktif (termasuk margin tahan), isian
+  // tidak pernah 100%: kata ini masih yang terdengar.
+  const isLast = index >= line.words.length - 1;
+  const progress = posMs >= endMs && isLast
+    ? 1
+    : Math.max(0, Math.min(0.985, raw));
   return {
     index,
     progress,

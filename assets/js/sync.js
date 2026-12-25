@@ -45,18 +45,30 @@ export class ClockOffsetEstimator {
     if (![sentMs, receivedMs, serverMs].every(Number.isFinite)) return null;
     const latencyMs = receivedMs - sentMs;
     if (latencyMs < 0 || latencyMs > 10000) return null;
-    // Titik tengah kirim-terima: latensi simetris saling meniadakan,
-    // jadi offset tidak bias setengah latensi.
-    const offsetMs = serverMs - (sentMs + receivedMs) / 2;
+    // Data server dibuat di antara request dikirim dan respons diterima,
+    // biasanya sesudah titik tengah (pemrosesan server + perjalanan
+    // pulang). Memakai titik tengah persis membuat offset terlalu besar
+    // dan posisi lirik mendahului vokal — highlight loncat dari kata
+    // yang masih ditahan. Titik estimasi digeser ke 62% perjalanan:
+    // bias sisa mengarah telat tipis, tidak pernah mendahului.
+    const offsetMs = serverMs - (sentMs + latencyMs * 0.62);
     // Offset mustahil besar = timestamp snapshot basi (state lama),
     // bukan skew jam client. Sampel seperti itu jangan dipercaya.
     if (Math.abs(offsetMs) > 30000) return null;
     this.samples++;
     // Sampel latensi terendah paling simetris dan paling bisa dipercaya;
-    // sampel lambat berikutnya tidak menggeser offset yang sudah bersih.
-    if (latencyMs <= this.bestLatencyMs) {
-      this.bestLatencyMs = latencyMs;
+    // sampel yang jauh lebih lambat tidak menggeser offset yang bersih.
+    const acceptable = latencyMs <= this.bestLatencyMs * 1.5 + 100;
+    if (!acceptable) return this.offsetMs;
+    this.bestLatencyMs = Math.min(this.bestLatencyMs, latencyMs);
+    if (this.samples === 1) {
       this.offsetMs = offsetMs;
+    } else {
+      // Offset tidak boleh melompat mendadak: lompatan maju membuat
+      // highlight pindah kata sebelum suaranya. Perubahan dibatasi
+      // 150 ms per sampel; sampel berikutnya mengonvergensi sisanya.
+      const step = Math.max(-150, Math.min(150, offsetMs - this.offsetMs));
+      this.offsetMs += step;
     }
     return this.offsetMs;
   }
@@ -72,6 +84,17 @@ export class SyncClock {
     this.pendingSeekEpochMs = null;
     this.clockOffsetMs = 0; // server - client, dari ClockOffsetEstimator
     this.correction = null; // { fromEpochMs, toEpochMs, startMs, durationMs }
+  }
+
+  // Tidak ada lagu: identitas direset supaya snapshot berikutnya selalu
+  // diperlakukan sebagai lagu baru oleh pemanggil.
+  reset() {
+    this.uri = null;
+    this.epochMs = null;
+    this.playing = false;
+    this.pausedPosMs = 0;
+    this.pendingSeekEpochMs = null;
+    this.correction = null;
   }
 
   setClockOffset(offsetMs) {
@@ -98,10 +121,15 @@ export class SyncClock {
     const fromEpochMs = this.effectiveEpochMs(nowMs);
     const drift = toEpochMs - fromEpochMs;
     // Durasi sebanding drift: kemiringan epoch maksimum smoothstep
-    // 1.5*|drift|/durasi <= 0.45, jadi laju posisi >= 0.55x — selalu
-    // maju (monoton), tidak pernah mundur, selesai ~1 dtk untuk drift
-    // kecil yang umum (<=300 ms).
-    const durationMs = Math.max(1000, Math.abs(drift) / 0.3);
+    // 1.5*|drift|/durasi dibatasi (lihat di bawah), jadi laju posisi
+    // selalu maju (monoton), tidak pernah mundur.
+    // Koreksi yang memajukan posisi (epoch bergerak lebih awal) dibatasi
+    // jauh lebih lambat: laju posisi maksimum 1,15x, supaya kata yang
+    // sedang ditahan tidak dikejar dan ditinggal sebelum suaranya pindah.
+    // Koreksi yang menahan posisi boleh lebih cepat (laju minimum 0,55x).
+    const durationMs = drift < 0
+      ? Math.max(1000, Math.abs(drift) * 10)
+      : Math.max(1000, Math.abs(drift) / 0.3);
     this.correction = { fromEpochMs, toEpochMs, startMs: nowMs, durationMs };
   }
 
@@ -227,7 +255,12 @@ export class CalibrationStore {
     if (uri && Object.prototype.hasOwnProperty.call(this.data.perUri, uri)) {
       return this.data.perUri[uri];
     }
-    return this.globalBiasMs();
+    // Bias global TIDAK PERNAH memajukan lagu yang belum dikalibrasi:
+    // kalibrasi positif di satu lagu (jamnya tertinggal) belum tentu
+    // berlaku di lagu lain, dan memajukan posisi membuat highlight
+    // loncat dari kata yang masih ditahan. Bias negatif (menahan)
+    // tetap dibagikan; positif hanya berlaku per lagu yang dikalibrasi.
+    return Math.min(0, this.globalBiasMs());
   }
 
   // Tap tepat saat baris mulai dinyanyikan: offset membuat posisi tampil

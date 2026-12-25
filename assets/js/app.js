@@ -3,11 +3,10 @@
 // Tanpa mikrofon, tanpa listening, tanpa kontrol lain.
 
 import { SyncClock, CalibrationStore, ClockOffsetEstimator } from './sync.js';
+import { lineState } from './lyrics.js';
+import { TrackController, createPoller } from './track-controller.js';
 import {
-  fetchLyrics, prepareLines, lineState, shouldCacheLyrics, lyricsRetryDelayMs,
-} from './lyrics.js';
-import {
-  SCENE_NAMES, renderScene, renderInterlude, renderMessage, paletteFor,
+  SCENE_NAMES, renderScene, renderInterlude, renderEnded, renderMessage, paletteFor,
 } from './scenes.js';
 import {
   beginLogin, handleCallback, isConnected, currentlyPlaying, setPlaying,
@@ -31,19 +30,23 @@ const clock = new SyncClock();
 // ke posisi lirik.
 const clockOffset = new ClockOffsetEstimator();
 const calibration = new CalibrationStore(localStorage);
-const lyricsCache = new Map(); // uri -> { lines, wordSync } (hanya hasil berhasil)
+// Identitas lagu, cache, anti-race fetch, dan retry dipegang controller:
+// ganti URI (termasuk saat pause, termasuk sesudah snapshot kosong)
+// selalu mengganti lirik; fetch lambat lagu lama tidak menimpa lagu baru.
+const controller = new TrackController({
+  onTrackChanged: () => {
+    sceneSeed = Math.floor(Math.random() * SCENE_NAMES.length);
+    renderedKey = '';
+    cachedLineState = null;
+  },
+});
 
-let currentTrack = null;
-let currentLines = null;
-let lyricsStatus = 'idle'; // idle | loading | ready | missing
-let fetchSeq = 0;
 let sceneSeed = 0;
 let renderedKey = '';
 let updateScene = () => {};
 let toastTimer = null;
 let idleTimer = null;
 let optimisticPlaying = null;
-let retryTimer = null;
 
 function toast(message, ms = 3200) {
   toastEl.textContent = message;
@@ -73,7 +76,7 @@ async function togglePlay() {
   showPlayButton();
   try {
     await setPlaying(target);
-    setTimeout(poll, 350); // konfirmasi state asli dari Spotify
+    setTimeout(() => poller.triggerNow(), 350); // konfirmasi state asli
   } catch (err) {
     optimisticPlaying = null;
     refreshPlayIcon();
@@ -106,62 +109,16 @@ function calibrationOffset(uri) {
 }
 
 function calibrateNow() {
-  if (!currentTrack || !currentLines) return;
+  const track = controller.currentTrack;
+  const lines = controller.currentLines;
+  if (!track || !lines || controller.endedTrack) return;
   const rawPos = clock.positionMs(Date.now());
-  const starts = currentLines.map(l => l.startMs);
-  const offset = calibration.calibrate(currentTrack.uri, rawPos, starts);
+  const starts = lines.map(l => l.startMs);
+  const offset = calibration.calibrate(track.uri, rawPos, starts);
   if (offset !== null) {
     cachedCalOffset = { uri: null, value: 0 };
     toast('Sinkron disimpan untuk lagu ini');
   }
-}
-
-async function loadLyrics(track, attempt = 0) {
-  const seq = ++fetchSeq;
-  clearTimeout(retryTimer);
-  if (lyricsCache.has(track.uri)) {
-    applyLyrics(track, lyricsCache.get(track.uri));
-    return;
-  }
-  lyricsStatus = 'loading';
-  currentLines = null;
-  renderedKey = '';
-  let prepared = null;
-  try {
-    const result = await fetchLyrics(track);
-    prepared = result
-      ? { lines: prepareLines(result.lines), wordSync: result.wordSync, plain: !!result.plain }
-      : null;
-  } catch {
-    prepared = null; // jaringan gagal: jangan cache, coba lagi
-  }
-  // Respons yang datang terlambat untuk lagu yang sudah dilewati dibuang.
-  if (seq !== fetchSeq || !currentTrack || currentTrack.uri !== track.uri) return;
-  if (shouldCacheLyrics(prepared)) {
-    lyricsCache.set(track.uri, prepared);
-    applyLyrics(track, prepared);
-    return;
-  }
-  // Tidak ditemukan/gagal TIDAK di-cache dan dicoba ulang otomatis
-  // selama lagu ini masih diputar — lirik tidak hilang selamanya
-  // gara-gara satu fetch gagal.
-  lyricsStatus = 'missing';
-  currentLines = null;
-  renderedKey = '';
-  retryTimer = setTimeout(() => {
-    if (currentTrack && currentTrack.uri === track.uri) loadLyrics(track, attempt + 1);
-  }, lyricsRetryDelayMs(attempt));
-}
-
-function applyLyrics(track, prepared) {
-  if (prepared && prepared.lines.length) {
-    currentLines = prepared.lines;
-    lyricsStatus = 'ready';
-  } else {
-    currentLines = null;
-    lyricsStatus = 'missing';
-  }
-  renderedKey = '';
 }
 
 async function poll() {
@@ -174,12 +131,10 @@ async function poll() {
   }
   optimisticPlaying = null;
   if (!snap) {
-    if (currentTrack) {
-      currentTrack = null;
-      currentLines = null;
-      lyricsStatus = 'idle';
-      renderedKey = '';
-    }
+    // Snapshot kosong di antara lagu: reset identitas penuh (controller
+    // + clock) supaya lagu berikutnya selalu memuat liriknya sendiri.
+    if (controller.handleNoTrack()) renderedKey = '';
+    clock.reset();
     refreshPlayIcon();
     return;
   }
@@ -193,17 +148,10 @@ async function poll() {
     });
     clock.setClockOffset(clockOffset.offsetMs);
   }
-  const ev = clock.ingest(snap);
-  if (ev.trackChanged) {
-    // Identitas lagu = URI. Lirik lama hilang seketika, bukan menunggu fetch.
-    currentTrack = snap;
-    currentLines = null;
-    sceneSeed = Math.floor(Math.random() * SCENE_NAMES.length);
-    renderedKey = '';
-    loadLyrics(snap);
-  } else if (currentTrack) {
-    currentTrack = { ...currentTrack, ...snap };
-  }
+  clock.ingest(snap);
+  // Pergantian lagu ditentukan URI snapshot vs URI yang tampil —
+  // termasuk pergantian saat pause. Lirik lama hilang seketika.
+  controller.handleSnapshot(snap);
   refreshPlayIcon();
 }
 
@@ -238,6 +186,32 @@ function render() {
   // Posisi dari jam dinding client (dikonversi offset bersih di clock),
   // BUKAN timestamp rAF yang basisnya beda dari epoch lagu.
   const nowMs = Date.now();
+  const currentTrack = controller.currentTrack;
+  const currentLines = controller.currentLines;
+  const lyricsStatus = controller.lyricsStatus;
+  // Lagu habis: posisi mentah jam lagu (tanpa offset kalibrasi, supaya
+  // kalibrasi tidak memajukan/menunda akhir lagu) mencapai durasi,
+  // playback berhenti di ujung, atau snapshot kosong sesudah selesai.
+  // Screen penutup menggantikan lirik lama — tidak membeku — dan lepas
+  // sendiri saat lagu berikutnya mulai atau lagu ini di-replay/seek
+  // mundur (controller yang memutuskan, lihat track-controller.js).
+  if (currentTrack) controller.notePlayback(clock.positionMs(nowMs), clock.playing);
+  const ended = controller.endedTrack;
+  if (ended && (!currentTrack || ended.uri === currentTrack.uri)) {
+    const key = 'ended:' + ended.uri;
+    if (renderedKey !== key) {
+      renderedKey = key;
+      const palette = paletteFor(5, sceneSeed);
+      document.documentElement.style.setProperty('--accent', palette.accent);
+      document.documentElement.style.setProperty('--accent-ink', palette.accentInk);
+      updateScene = renderEnded(stage, {
+        trackName: ended.name,
+        artist: ended.artist,
+        seed: sceneSeed,
+      });
+    }
+    return;
+  }
   if (!currentTrack) {
     if (renderedKey !== 'no-track') {
       renderedKey = 'no-track';
@@ -355,9 +329,22 @@ async function boot() {
     return;
   }
   hideSetup();
-  await poll();
-  setInterval(poll, POLL_MS);
+  // Poller anti tumpang-tindih: tidak ada dua poll paralel (respons
+  // tidak bisa datang terbalik dan mengembalikan lagu lama), dan jadwal
+  // tidak bergantung poll pertama selesai.
+  poller.start();
   requestAnimationFrame(render);
 }
+
+// Tab di background di-throttle browser (interval bisa jadi 1x/menit):
+// begitu tab terlihat/fokus/online lagi, poll sekarang juga supaya
+// pergantian lagu yang terjadi selama tab tersembunyi langsung tampil.
+const poller = createPoller(poll, POLL_MS);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) poller.triggerNow();
+});
+addEventListener('focus', () => poller.triggerNow());
+addEventListener('pageshow', () => poller.triggerNow());
+addEventListener('online', () => poller.triggerNow());
 
 boot();

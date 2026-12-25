@@ -84,7 +84,7 @@ export async function handleCallback() {
     redirect_uri: redirectUri(),
     code_verifier: localStorage.getItem(LS.verifier) || '',
   });
-  const res = await fetch('https://accounts.spotify.com/api/token', {
+  const res = await fetchWithTimeout('https://accounts.spotify.com/api/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body,
@@ -105,7 +105,7 @@ async function refreshAccessToken() {
     grant_type: 'refresh_token',
     refresh_token: tokens.refreshToken,
   });
-  const res = await fetch('https://accounts.spotify.com/api/token', {
+  const res = await fetchWithTimeout('https://accounts.spotify.com/api/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body,
@@ -126,12 +126,26 @@ async function accessToken() {
 // fetch terakhir — dipakai mengestimasi offset jam server secara bersih
 // dari latensi (lihat ClockOffsetEstimator di sync.js). Refresh token
 // tidak ikut terhitung: sentMs dicatat tepat sebelum fetch sungguhan.
+// Fetch tanpa timeout bisa menggantung selamanya dan menghentikan
+// deteksi ganti lagu (lirik lagu lama tidak terganti). Semua request
+// Spotify dibatasi waktu; yang macet dibatalkan dan poll berikutnya jalan.
+export const SPOTIFY_TIMEOUT_MS = 8000;
+async function fetchWithTimeout(url, options = {}) {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), SPOTIFY_TIMEOUT_MS) : null;
+  try {
+    return await fetch(url, { ...options, signal: ctrl ? ctrl.signal : undefined });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function api(path, options = {}, meta = null) {
   let token = await accessToken();
   if (!token) throw new Error('Belum terhubung ke Spotify.');
   const doFetch = async () => {
     if (meta) meta.sentMs = Date.now();
-    const res = await fetch('https://api.spotify.com/v1' + path, {
+    const res = await fetchWithTimeout('https://api.spotify.com/v1' + path, {
       ...options,
       headers: { Authorization: 'Bearer ' + token, ...(options.headers || {}) },
     });
