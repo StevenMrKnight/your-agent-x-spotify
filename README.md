@@ -14,7 +14,7 @@ Visualizer lirik layar penuh yang mengikuti lagu Spotify yang sedang kamu putar 
 
 ## Scene
 
-Delapan scene brutalism berwarna bergantian otomatis tiap baris lirik — warna bertabrakan memenuhi layar (biru elektrik/kuning neon, magenta, merah, hijau asam, putih), border tebal, bayangan keras, sudut siku. Warna dan scene berganti **snap tepat pada timing** kata dan baris; kata yang ditahan vokal huruf terakhirnya memanjang mengikuti durasi tahan dan highlight-nya tidak loncat duluan ke kata berikutnya. Suara kedua/backing vocal yang di lirik tertulis dalam kurung (mis. "(I'm back)" di Back In Black) tampil kecil dan redup di bawah vokal utama, jadi tidak berebut highlight.
+Delapan scene brutalism berwarna bergantian otomatis tiap baris lirik — warna bertabrakan memenuhi layar (biru elektrik/kuning neon, magenta, merah, hijau asam, putih), border tebal, bayangan keras, sudut siku. Warna dan scene berganti **snap tepat pada timing** kata dan baris; kata yang ditahan vokal huruf terakhirnya memanjang mengikuti durasi tahan dan highlight-nya tidak loncat duluan ke kata berikutnya. Suara kedua/backing vocal yang di lirik tertulis dalam kurung (mis. "(I'm back)" di Back In Black) tampil sebagai stempel pop miring brutalist di pojok bawah saat sahutannya mulai dinyanyikan, jadi tidak berebut highlight dengan vokal utama.
 
 1. **Kata Tunggal** — satu kata raksasa memenuhi layar, berganti per kata yang dinyanyikan; baris lengkapnya di strip bawah.
 2. **Dinding Koran ber-stabilo** — kolom koran putih, kata aktif distabilo warna terang.
