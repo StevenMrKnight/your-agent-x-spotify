@@ -10,7 +10,7 @@ import {
   primaryArtist, searchVariants, plainLyricsToLines, scaleLines,
   shouldCacheLyrics, lyricsRetryDelayMs, fetchLyrics,
   isDegenerateWordLine, sanitizeWordLines, WORD_HOLD_MARGIN_MS,
-  wordHoldMarginMs, tempoSlowness,
+  wordHoldMarginMs, tempoSlowness, LYRIC_LEAD_MS, lyricPositionMs,
 } from '../assets/js/lyrics.js';
 import {
   SCENE_NAMES, PALETTES, paletteFor, contrastInk,
@@ -445,6 +445,32 @@ check('kata ditahan tetap aktif sampai start kata berikutnya + margin', () => {
   assert.equal(activeWordIndex(line, 11800), 0); // tepat di start pun masih ditahan (margin)
   assert.equal(activeWordIndex(line, 11800 + WORD_HOLD_MARGIN_MS - 1), 0);
   assert.equal(activeWordIndex(line, 11800 + WORD_HOLD_MARGIN_MS), 1); // baru pindah
+});
+
+check('lead lirik +120ms: posisi lirik maju, countdown & lagu habis mentah, you->too terjaga', () => {
+  assert.equal(LYRIC_LEAD_MS, 120);
+  assert.equal(lyricPositionMs(10000), 10120);
+  assert.equal(lyricPositionMs(10000, -300), 9820); // kalibrasi di atas lead
+  // Countdown intro memakai posisi mentah: tidak berubah oleh lead.
+  assert.equal(countdownSeconds(160000, 149999), 11);
+  // Kalau lead ikut masuk countdown, angka ini jadi 10 — app memakai mentah.
+  assert.equal(countdownSeconds(160000, lyricPositionMs(149999)), 10);
+  // Screen lagu habis memakai posisi mentah.
+  assert.equal(isTrackEnded({ positionMs: 230900, durationMs: 231000, playing: true }), false);
+  assert.equal(isTrackEnded({ positionMs: 231000, durationMs: 231000, playing: true }), true);
+  // Kata ditahan: highlight pindah pada start too + margin - lead,
+  // tidak sebelum itu.
+  const lines = prepareLines([{
+    startMs: 10000, endMs: 14000, text: 'you too',
+    words: [{ text: 'you', startMs: 10000 }, { text: 'too', startMs: 11800 }],
+  }]);
+  const line = lines[0];
+  const switchRaw = 11800 + WORD_HOLD_MARGIN_MS - LYRIC_LEAD_MS;
+  assert.equal(activeWordIndex(line, lyricPositionMs(switchRaw - 1)), 0);
+  assert.equal(activeWordIndex(line, lyricPositionMs(switchRaw)), 1);
+  // Kata pertama baris masuk 120ms lebih awal.
+  assert.equal(activeWordIndex(line, lyricPositionMs(10000 - LYRIC_LEAD_MS)), 0);
+  assert.equal(activeWordIndex(line, lyricPositionMs(10000 - LYRIC_LEAD_MS - 1)), -1);
 });
 
 check('isian kata ditahan mengikuti durasi tahan, tidak selesai lebih awal', () => {
