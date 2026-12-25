@@ -10,7 +10,7 @@
 // Kata ditahan: huruf terakhirnya memanjang mengikuti durasi tahan,
 // highlight menetap sampai kata berikutnya benar-benar mulai.
 
-import { wordState } from './lyrics.js';
+import { wordState, countSyllables } from './lyrics.js';
 
 export const SCENE_NAMES = [
   'tunggal',    // Kata Tunggal raksasa
@@ -97,6 +97,34 @@ export function fitVmin(words, base = 11) {
   if (longest > 10) size *= 10 / longest;
   if (count > 8) size *= 0.82;
   return Math.max(3.2, Math.min(base, size));
+}
+
+// Peregangan huruf terakhir kata ditahan: skala visual LEMBUT dan
+// berbatas keras (pilihan pemilik 2026-12-25: jangan memaksakan
+// "tellllll"). Huruf ekor paling lebar setara ~2 huruf (tell ->
+// telll, bukan tellllll); kata pendek/satu suku kata batasnya lebih
+// kecil lagi. Bagian lambat boleh sedikit lebih meregang, tapi cap
+// mutlak tidak pernah lewat. Glow/fill underline tetap mengikuti
+// progres durasi tahan sebenarnya (--wp), jadi rasa ditahan tetap
+// terbaca walau regangannya sopan.
+export const HELD_STRETCH_CAP = 2.0; // lebar ekor maks ~2 huruf
+export function heldStretch(wordText, progress, localSlowness = 0) {
+  const letters = String(wordText || '').replace(/[^a-zA-ZÀ-ÿ]/g, '');
+  const syllables = letters ? countSyllables(letters) : 1;
+  let maxScale;
+  if (letters.length <= 4 || syllables <= 1) maxScale = 1.45; // tell/you/home
+  else if (letters.length <= 6) maxScale = 1.65;
+  else maxScale = 1.85;
+  maxScale = Math.min(HELD_STRETCH_CAP,
+    maxScale + 0.15 * Math.max(0, Math.min(1, localSlowness || 0)));
+  const p = Math.max(0, Math.min(0.985, progress || 0));
+  // Awal lembut (p^1,15): regangan tumbuh halus, tidak menyentak.
+  return 1 + (maxScale - 1) * Math.pow(p, 1.15);
+}
+// Ruang ekstra (em) sebanding regangan aktual supaya huruf yang
+// memanjang tidak menimpa kata tetangga; dibatasi 0,55em.
+export function heldStretchMarginEm(stretch) {
+  return Math.min(0.55, Math.max(0, (stretch - 1) * 0.55));
 }
 
 // Span kata dengan huruf terakhir terpisah: saat kata ditahan, huruf
@@ -383,17 +411,21 @@ export function renderScene(container, sceneName, ctx) {
       const bucket = Math.round(state.progress * 200);
       if (bucket === lastBucket) return;
       lastBucket = bucket;
+      // Regangan lembut berbatas (heldStretch): tidak memaksakan
+      // "tellllll" walau ditahan lama di bagian sangat lambat.
       const stretch = state.held
-        ? 1 + state.progress * (0.85 + 0.6 * (state.localSlowness || 0)) : 1;
+        ? heldStretch(line.words[active]?.text, state.progress,
+            state.localSlowness || 0)
+        : 1;
       const wp = (state.progress * 100).toFixed(1) + '%';
       const tf = stretch > 1 ? `scaleX(${stretch.toFixed(2)})` : '';
       if (spans[active]) {
         spans[active].style.setProperty('--wp', wp);
         if (tails[active]) tails[active].style.transform = tf;
-        // Ruang ekstra sebanding regangan supaya huruf yang memanjang
-        // tidak menimpa kata tetangga (nol overlap kata aktif).
+        // Ruang ekstra sebanding regangan aktual supaya huruf yang
+        // memanjang tidak menimpa kata tetangga (nol overlap).
         const margin = state.held
-          ? (Math.round(state.progress * 45) / 50).toFixed(2) + 'em' : '';
+          ? heldStretchMarginEm(stretch).toFixed(2) + 'em' : '';
         if (margin !== lastMargin) {
           lastMargin = margin;
           spans[active].style.marginRight = margin;
