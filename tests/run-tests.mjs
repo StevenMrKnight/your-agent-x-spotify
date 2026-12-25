@@ -1,6 +1,8 @@
 // Uji logika sync & lirik tanpa browser: node tests/run-tests.mjs
 import assert from 'node:assert';
-import { SyncClock, CalibrationStore, ClockOffsetEstimator } from '../assets/js/sync.js';
+import {
+  SyncClock, CalibrationStore, ClockOffsetEstimator, isStaleSnapshot,
+} from '../assets/js/sync.js';
 import {
   parseLrc, parseLyricsFile, selectCandidate, countSyllables,
   distributeWords, prepareLines, lineState, activeWordIndex, wordState,
@@ -8,9 +10,13 @@ import {
   primaryArtist, searchVariants, plainLyricsToLines, scaleLines,
   shouldCacheLyrics, lyricsRetryDelayMs, fetchLyrics,
   isDegenerateWordLine, sanitizeWordLines, WORD_HOLD_MARGIN_MS,
+  wordHoldMarginMs, tempoSlowness,
 } from '../assets/js/lyrics.js';
 import { SCENE_NAMES, PALETTES, paletteFor, contrastInk } from '../assets/js/scenes.js';
-import { TrackController, createPoller, isTrackEnded } from '../assets/js/track-controller.js';
+import {
+  TrackController, createPoller, isTrackEnded, createWorkerTimers,
+  pollIntervalFor, shouldShowSplash, SPLASH_MS,
+} from '../assets/js/track-controller.js';
 
 let passed = 0;
 function check(name, fn) {
@@ -708,7 +714,10 @@ check('offset jam tidak melompat mendadak antar sampel', () => {
 check('fallback: start kata selain pertama tidak lebih awal dari estimasi frasa', () => {
   const lines = prepareLines(parseLrc(
     '[00:10.00] i will always love you too tonight\n[00:16.00] next line here now\n'));
-  const raw = distributeWords('i will always love you too tonight', 6000 * 0.88);
+  // Lagu ini lambat (jeda 6 dtk / 9 suku kata): isi jeda 92%, distribusi
+  // adaptif tempo lambat — acuan estimasi frasanya yang itu.
+  const raw = distributeWords('i will always love you too tonight', 6000 * 0.92,
+    { msPerSyllable: 650 });
   lines[0].words.forEach((w, i) => {
     assert.ok(w.startMs >= 10000 + raw[i].startOffsetMs,
       `kata ${w.text} mulai ${w.startMs}, estimasi ${10000 + raw[i].startOffsetMs}`);
@@ -924,7 +933,168 @@ await (async () => {
     assert.equal(ctrl.endedTrack, null);
     passed++; console.log('ok - lagu berikutnya/replay/seek mundur melepas screen penutup');
   }
-})();
 
+  // 10) Margin tahan diskalakan durasi kata: tempo cepat kata pendek
+  //     margin kecil (tidak tertinggal), kata panjang margin penuh.
+  {
+    assert.equal(wordHoldMarginMs({ durationMs: 160 }), 40);
+    assert.equal(wordHoldMarginMs({ durationMs: 1000 }), WORD_HOLD_MARGIN_MS);
+    assert.equal(wordHoldMarginMs({ durationMs: 0 }), 0);
+    const lines = prepareLines([{
+      startMs: 0, endMs: 1000, text: 'fast words here now',
+      words: [
+        { text: 'fast', startMs: 0 }, { text: 'words', startMs: 160 },
+        { text: 'here', startMs: 320 }, { text: 'now', startMs: 480 },
+      ],
+    }]);
+    // kata berikutnya durasi 160 ms: pindah di start+40, bukan +70
+    assert.equal(activeWordIndex(lines[0], 199), 0);
+    assert.equal(activeWordIndex(lines[0], 200), 1);
+    passed++; console.log('ok - margin tahan diskalakan durasi kata (tempo cepat)');
+  }
 
-console.log(`\n${passed} uji lulus.`);
+  // 11) Fallback adaptif tempo: lagu cepat bobot lebih rata (kata
+  //     terakhir tidak ditahan berlebihan), lagu lambat kata terakhir
+  //     ditahan lama dan awal frasa cepat.
+  {
+    assert.equal(tempoSlowness(220), 0);
+    assert.equal(tempoSlowness(650), 1);
+    const text = 'stay with you hold on tight tonight';
+    const fast = distributeWords(text, 2800, { msPerSyllable: 240 });
+    const slow = distributeWords(text, 2800, { msPerSyllable: 620 });
+    const lastDur = (ws) => 2800 - ws[ws.length - 1].startOffsetMs;
+    assert.ok(lastDur(slow) > lastDur(fast) * 1.15,
+      `lambat ${lastDur(slow)} vs cepat ${lastDur(fast)}`);
+    assert.ok(fast[1].startOffsetMs > slow[1].startOffsetMs,
+      'attack lagu lambat lebih curam dari lagu cepat');
+    // prepareLines: jeda sama, lagu lambat mengisi jeda lebih penuh
+    const mk = (gap) => prepareLines(parseLrc(
+      `[00:00.00] satu dua tiga empat\n[00:${String(gap).padStart(2, '0')}.00] lima enam tujuh delapan\n[00:${String(gap * 2).padStart(2, '0')}.00] sembilan sepuluh sebelas\n`,
+    ));
+    const slowLines = mk(6); // 6000ms / ~7 suku kata = lambat
+    const fastLines = mk(2); // 2000ms / ~7 suku kata = cepat
+    const fill = (l) => (l.sungEndMs - l.startMs) / (l.nextStartMs - l.startMs);
+    assert.ok(fill(slowLines[0]) > fill(fastLines[0]),
+      `isi jeda lambat ${fill(slowLines[0])} vs cepat ${fill(fastLines[0])}`);
+    passed++; console.log('ok - fallback distribusi kata adaptif tempo lagu');
+  }
+
+  // 12) Interval poll adaptif + latensi deteksi simulasi.
+  {
+    assert.equal(pollIntervalFor({ playing: true, remainingMs: 60000 }), 500);
+    assert.equal(pollIntervalFor({ playing: true, remainingMs: 3000 }), 350);
+    assert.equal(pollIntervalFor({ playing: false }), 1000);
+    assert.equal(pollIntervalFor({ stale: true }), 350);
+    assert.equal(pollIntervalFor({ nonMusic: true }), 350);
+    // Simulasi: ganti lagu terjadi acak di antara poll, fetch 300 ms.
+    // Interval 500 -> deteksi maks 800 ms, rata-rata 550 ms
+    // (interval lama 1000 -> maks 1300, rata-rata 800).
+    const fetchMs = 300;
+    let maxNew = 0, sumNew = 0, maxOld = 0, sumOld = 0;
+    for (let i = 0; i < 1000; i++) {
+      const at = (i / 1000) * 1000; // titik ganti dalam siklus 1 dtk
+      const waitNew = (500 - (at % 500)) % 500;
+      const waitOld = (1000 - at) % 1000;
+      maxNew = Math.max(maxNew, waitNew + fetchMs); sumNew += waitNew + fetchMs;
+      maxOld = Math.max(maxOld, waitOld + fetchMs); sumOld += waitOld + fetchMs;
+    }
+    assert.ok(maxNew <= 800 && sumNew / 1000 <= 560, `baru maks ${maxNew} rata ${sumNew / 1000}`);
+    assert.ok(maxOld >= 1290 && sumOld / 1000 >= 790, `lama maks ${maxOld} rata ${sumOld / 1000}`);
+    console.log(`   latensi deteksi simulasi: maks ${maxNew}ms rata-rata ${Math.round(sumNew / 1000)}ms (lama maks ${maxOld}ms rata-rata ${Math.round(sumOld / 1000)}ms)`);
+    passed++; console.log('ok - poll rapat saat playing, latensi deteksi turun');
+  }
+
+  // 13) Timer worker: tidak di-throttle background; fallback bila
+  //     Worker tidak tersedia.
+  {
+    const sent = [];
+    class FakeWorker {
+      constructor(url) { this.url = url; FakeWorker.instance = this; }
+      postMessage(msg) { sent.push(msg); }
+    }
+    const timers = createWorkerTimers({
+      Worker: FakeWorker,
+      Blob: class { constructor(parts) { this.parts = parts; } },
+      URL: { createObjectURL: () => 'blob:fake' },
+    });
+    assert.equal(timers.isWorker, true);
+    let fired = 0;
+    const id = timers.setTimeout(() => { fired++; }, 500);
+    assert.deepEqual(sent[0], { id, delay: 500 });
+    FakeWorker.instance.onmessage({ data: { id } });
+    assert.equal(fired, 1);
+    const id2 = timers.setTimeout(() => { fired++; }, 500);
+    timers.clearTimeout(id2);
+    assert.deepEqual(sent[sent.length - 1], { id: id2, clear: true });
+    const fb = createWorkerTimers({ Worker: null, Blob: null, URL: null });
+    assert.equal(fb.isWorker, false);
+    passed++; console.log('ok - timer worker anti-throttle + fallback setTimeout');
+  }
+
+  // 14) Snapshot basi (No Surprises: PLAYING progress 0, timestamp
+  //     234 dtk tua) tidak mengunci epoch salah; snapshot segar
+  //     berikutnya mengunci epoch sebenarnya. Snapshot beku normal
+  //     bukan basi.
+  {
+    const t0 = 1_800_000_000_000;
+    const staleSnap = {
+      uri: 'spotify:track:no-surprises', progressMs: 0,
+      timestampMs: t0 - 234000, receivedAtMs: t0, isPlaying: true,
+      durationMs: 229000,
+    };
+    assert.equal(isStaleSnapshot(staleSnap), true);
+    assert.equal(isStaleSnapshot({ ...staleSnap, progressMs: 60000, timestampMs: t0 - 75000 }), false);
+    assert.equal(isStaleSnapshot({ ...staleSnap, isPlaying: false }), false);
+    const clock = new SyncClock();
+    const ev = clock.ingest(staleSnap, t0);
+    assert.equal(ev.trackChanged, true);
+    assert.equal(ev.stale, true);
+    assert.equal(clock.stale, true);
+    assert.equal(clock.positionMs(t0), 0); // ditahan, bukan melompat ke akhir
+    assert.equal(clock.positionMs(t0 + 60000), 0);
+    // Snapshot segar: lagu sebenarnya di 30 dtk, epoch terkunci benar.
+    const ev2 = clock.ingest({
+      ...staleSnap, progressMs: 30000, timestampMs: t0 + 1000, receivedAtMs: t0 + 1100,
+    }, t0 + 1100);
+    assert.equal(ev2.stale, false);
+    assert.equal(clock.stale, false);
+    assert.ok(Math.abs(clock.positionMs(t0 + 1100) - 30100) < 50,
+      `posisi segar ${clock.positionMs(t0 + 1100)}`);
+    // Snapshot basi lagu yang sama tidak menimpa epoch terkunci.
+    const ev3 = clock.ingest({ ...staleSnap, receivedAtMs: t0 + 2000 }, t0 + 2000);
+    assert.equal(ev3.stale, true);
+    assert.ok(Math.abs(clock.positionMs(t0 + 2100) - 31100) < 50);
+    passed++; console.log('ok - snapshot basi ditandai, epoch tidak salah kunci');
+  }
+
+  // 15) Iklan/non-musik tidak menghapus lirik/screen; lagu berikutnya
+  //     sesudah iklan menggantikannya.
+  {
+    const ctrl = new TrackController({ fetchLyricsFn: async (t) => lyricFor(t.name) });
+    ctrl.handleSnapshot({ ...bib, progressMs: 256000, isPlaying: false });
+    await tick(); await tick();
+    assert.equal(ctrl.endedTrack.name, 'Back In Black');
+    assert.equal(ctrl.handleSnapshot({ uri: null, isAd: true, nonMusic: true, isPlaying: true }), false);
+    assert.equal(ctrl.endedTrack.name, 'Back In Black'); // screen penutup tetap
+    assert.equal(ctrl.currentTrack.name, 'Back In Black');
+    assert.equal(ctrl.handleSnapshot(dindaPaused), true); // lagu sesudah iklan
+    assert.equal(ctrl.endedTrack, null);
+    await tick(); await tick();
+    assert.equal(ctrl.currentLines[0].text, 'Dinda');
+    passed++; console.log('ok - iklan tidak menimpa, lagu berikutnya mengganti');
+  }
+
+  // 16) Splash transisi: tampil 1,2 dtk, dilewati bila baris pertama
+  //     sudah mulai.
+  {
+    assert.equal(SPLASH_MS, 1200);
+    const until = 10000 + SPLASH_MS;
+    assert.equal(shouldShowSplash({ nowMs: 10500, splashUntilMs: until, positionMs: 0, firstLineStartMs: 7000 }), true);
+    assert.equal(shouldShowSplash({ nowMs: 10500, splashUntilMs: until, positionMs: 6900, firstLineStartMs: 7000 }), false);
+    assert.equal(shouldShowSplash({ nowMs: until, splashUntilMs: until, positionMs: 0, firstLineStartMs: 7000 }), false);
+    assert.equal(shouldShowSplash({ nowMs: 10500, splashUntilMs: until, positionMs: 3000, firstLineStartMs: undefined }), true);
+    passed++; console.log('ok - splash 1,2 dtk, dilewati bila lirik sudah mulai');
+  }
+})().then(() => {
+  console.log(`\n${passed} uji lulus.`);
+});
