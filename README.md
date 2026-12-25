@@ -2,7 +2,7 @@
 
 # Your agent x Spotify
 
-Visualizer lirik layar penuh yang mengikuti lagu Spotify yang sedang kamu putar — tipografi kinetik raksasa gaya brutalism berwarna, kata yang sedang dinyanyikan menyala mengikuti vokal, delapan scene bergantian otomatis dan warnanya berganti tepat pada timing kata & baris, dan tampilannya cuma lirik plus satu tombol play/pause. Tanpa mikrofon, tanpa server, tanpa build step.
+Visualizer lirik layar penuh yang mengikuti lagu Spotify yang sedang kamu putar — tipografi kinetik raksasa gaya brutalism berwarna, kata yang sedang dinyanyikan menyala mengikuti vokal, empat belas scene bergantian otomatis dan warnanya berganti tepat pada timing kata & baris, dan tampilannya cuma lirik plus satu tombol play/pause. Tanpa mikrofon, tanpa server, tanpa build step.
 
 ![Scene Kata Tunggal](docs/screenshots/tunggal.svg)
 
@@ -14,7 +14,7 @@ Visualizer lirik layar penuh yang mengikuti lagu Spotify yang sedang kamu putar 
 
 ## Scene
 
-Delapan scene brutalism berwarna bergantian otomatis tiap baris lirik — warna bertabrakan memenuhi layar (biru elektrik/kuning neon, magenta, merah, hijau asam, putih), border tebal, bayangan keras, sudut siku. Warna dan scene berganti **snap tepat pada timing** kata dan baris; kata yang ditahan vokal huruf terakhirnya memanjang mengikuti durasi tahan dan highlight-nya tidak loncat duluan ke kata berikutnya. Suara kedua/backing vocal yang di lirik tertulis dalam kurung (mis. "(I'm back)" di Back In Black) tampil sebagai stempel pop miring brutalist di pojok bawah saat sahutannya mulai dinyanyikan, jadi tidak berebut highlight dengan vokal utama.
+Empat belas scene brutalism berwarna bergantian otomatis tiap baris lirik (semua kebagian adil dalam putaran 14 baris) — warna bertabrakan memenuhi layar (biru elektrik/kuning neon, magenta, merah, hijau asam, putih), border tebal, bayangan keras, sudut siku. Warna dan scene berganti **snap tepat pada timing** kata dan baris; kata yang ditahan vokal huruf terakhirnya memanjang mengikuti durasi tahan dan highlight-nya tidak loncat duluan ke kata berikutnya. Suara kedua/backing vocal yang di lirik tertulis dalam kurung (mis. "(I'm back)" di Back In Black) tampil sebagai stempel pop miring brutalist di pojok bawah saat sahutannya mulai dinyanyikan, jadi tidak berebut highlight dengan vokal utama.
 
 1. **Kata Tunggal** — satu kata raksasa memenuhi layar, berganti per kata yang dinyanyikan; baris lengkapnya di strip bawah.
 2. **Dinding Koran ber-stabilo** — kolom koran putih, kata aktif distabilo warna terang.
@@ -24,6 +24,12 @@ Delapan scene brutalism berwarna bergantian otomatis tiap baris lirik — warna 
 6. **Dinding Kata** — baris berulang memenuhi latar, baris aktif dalam blok kontras di tengah.
 7. **Gradien Jatuh bercahaya** — gradien warna jatuh, kata aktif bercahaya.
 8. **Tumpuk bertingkat** — baris sebelum/aktif/sesudah sebagai tingkat blok bergeser dengan bayangan keras.
+9. **Marquee Ticker** — papan bursa: strip ticker berjalan atas/bawah, baris utama bergeser menengahkan kata aktif yang membesar berwarna.
+10. **Split Duet** — layar terbagi diagonal dua blok warna, kata bergantian sisi kiri/kanan sebagai chip kontras.
+11. **Vinyl Spin** — piringan hitam berputar lambat, kata-kata mengelilingi lingkaran, kata aktif raksasa di tengah label.
+12. **Typewriter** — monospace di kertas bergaris, kursor blok berkedip mengikuti kata aktif.
+13. **Outline Ghost** — kata raksasa garis tepi kosong, kata aktif terisi solid warna aksen.
+14. **Sticker Collage** — kata-kata stiker miring warna bergantian, kata aktif pop seperti stempel.
 
 Saat intro atau jeda instrumental panjang, lirik tidak membeku redup: tampil layar hidup berisi judul lagu, countdown ke baris berikutnya, dan preview barisnya. Setiap ganti lagu ada transisi splash judul + artis lagu baru (~1,2 detik, dilewati kalau baris pertama sudah mulai). Dan saat lagu habis, ada screen penutup khusus — judul dan artis raksasa dengan stempel **SELESAI** — yang langsung berganti ke lirik begitu lagu berikutnya mulai, atau kembali ke lirik kalau kamu seek mundur / memutar ulang lagu yang sama.
 
@@ -75,12 +81,12 @@ Detail keputusan dan alasannya ada di [CLAUDE.md](CLAUDE.md) — file itu juga b
 
 ```
 index.html                  halaman + layar setup awal
-assets/css/style.css        brutalism berwarna, delapan scene
+assets/css/style.css        brutalism berwarna, empat belas scene
 assets/js/app.js            orkestrasi: polling, render loop, kalibrasi
 assets/js/spotify.js        auth PKCE + Spotify Web API
 assets/js/sync.js           jam epoch + kalibrasi (murni, teruji)
 assets/js/lyrics.js         LRCLIB: parse, pilih kandidat, timing kata
-assets/js/scenes.js         render delapan scene + interlude + splash ganti lagu + screen lagu habis
+assets/js/scenes.js         render empat belas scene + interlude + splash ganti lagu + screen lagu habis
 tests/run-tests.mjs         uji logika: node tests/run-tests.mjs
 docs/screenshots/           ilustrasi scene untuk README
 ```
