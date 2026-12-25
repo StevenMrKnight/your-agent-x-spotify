@@ -3,7 +3,7 @@
 // Tanpa mikrofon, tanpa listening, tanpa kontrol lain.
 
 import { SyncClock, CalibrationStore, ClockOffsetEstimator } from './sync.js';
-import { lineState, lyricPositionMs, LYRIC_LEAD_MS } from './lyrics.js';
+import { lineState, lyricPositionMs } from './lyrics.js';
 import {
   TrackController, createPoller, createWorkerTimers, pollIntervalFor,
   SPLASH_MS, shouldShowSplash,
@@ -17,8 +17,9 @@ import {
   getClientId, setClientId, redirectUri,
 } from './spotify.js';
 
-// Lead lirik kecil +120 ms (LYRIC_LEAD_MS, permintaan pemilik) supaya
-// lirik terasa menyambung dengan suara; margin tahan kata tetap menjaga
+// Tanpa lead tampilan: bila posisi tertinggal/kepagian >600 ms,
+// SyncClock langsung melompat (snap) ke baris/kata yang sedang
+// dinyanyikan; drift kecil dikoreksi halus. Margin tahan kata menjaga
 // highlight tidak loncat jauh mendahului kata yang masih ditahan.
 // Countdown intro dan deteksi lagu habis tetap posisi mentah.
 // Poll adaptif (lihat pollIntervalFor): 500 ms saat playing, 350 ms
@@ -135,7 +136,7 @@ function calibrateNow() {
   if (!track || !lines || controller.endedTrack) return;
   const rawPos = clock.positionMs(Date.now());
   const starts = lines.map(l => l.startMs);
-  const offset = calibration.calibrate(track.uri, rawPos + LYRIC_LEAD_MS, starts);
+  const offset = calibration.calibrate(track.uri, rawPos, starts);
   if (offset !== null) {
     cachedCalOffset = { uri: null, value: 0 };
     toast('Sinkron disimpan untuk lagu ini');
@@ -178,6 +179,12 @@ async function poll() {
     clock.setClockOffset(clockOffset.offsetMs);
   }
   const ev = clock.ingest(snap);
+  if (ev.snapped || ev.seeked) {
+    // Lompat ke baris yang sedang dinyanyikan: gambar ulang frame
+    // berikutnya, jangan tunggu batas cache fase lama.
+    renderedKey = '';
+    cachedLineState = null;
+  }
   // Pergantian lagu ditentukan URI snapshot vs URI yang tampil —
   // termasuk pergantian saat pause. Lirik lama hilang seketika.
   controller.handleSnapshot(snap);
@@ -310,7 +317,7 @@ function render() {
 
   const rawPos = clock.positionMs(nowMs);
   const calOffset = calibrationOffset(currentTrack.uri);
-  // Posisi lirik = mentah + lead 120 ms + kalibrasi per lagu.
+  // Posisi lirik = mentah + kalibrasi per lagu (tanpa lead).
   const pos = lyricPositionMs(rawPos, calOffset);
   const state = lineStateCached(currentLines, pos);
 
@@ -331,7 +338,7 @@ function render() {
         seed: sceneSeed,
       });
     }
-    // Countdown memakai posisi mentah (+kalibrasi), tanpa lead lirik.
+    // Countdown memakai posisi mentah (+kalibrasi).
     updateScene(rawPos + calOffset);
     return;
   }

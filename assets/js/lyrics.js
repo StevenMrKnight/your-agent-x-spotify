@@ -812,16 +812,14 @@ export const WORD_CROSSFADE_MS = 240;
 // menutup ketidakpastian tanpa terasa telat. Kata pertama baris tidak
 // kena margin.
 export const WORD_HOLD_MARGIN_MS = 70;
-// Lead tampilan lirik atas permintaan pemilik (2026-12-25): posisi
-// lirik dipercepat sedikit (+120 ms) agar terasa menyambung/selaras
-// dengan suara lagu. Hanya posisi LIRIK yang dimajukan — epoch jam
-// lagu, hitung mundur intro/interlude, dan deteksi lagu habis tetap
-// memakai posisi mentah. Margin tahan kata di atas tetap berlaku di
-// atas lead ini, jadi highlight kata berikutnya pindah pada
-// start + margin - lead, bukan jauh mendahului suara; kata pertama
-// baris boleh masuk 120 ms lebih awal. Kalibrasi per lagu ditambahkan
-// di atas lead. Ubah angka ini untuk menyetel rasa sinkronnya.
-export const LYRIC_LEAD_MS = 120;
+// Lead tampilan lirik DIHAPUS atas pilihan pemilik (2026-12-25):
+// daripada lirik dipercepat konstan, bila tertinggal/kepagian >600 ms
+// jam lagu langsung LOMPAT (snap, lihat SyncClock di sync.js) ke baris/
+// kata yang sedang dinyanyikan. Konstanta dipertahankan = 0 supaya
+// pemanggil lama tetap valid; posisi lirik = posisi mentah + kalibrasi
+// per lagu saja. Margin tahan kata berlaku penuh (pindah pada
+// start + margin), countdown dan deteksi lagu habis posisi mentah.
+export const LYRIC_LEAD_MS = 0;
 export function lyricPositionMs(rawPositionMs, calibrationOffsetMs = 0) {
   return rawPositionMs + LYRIC_LEAD_MS + calibrationOffsetMs;
 }
@@ -835,7 +833,7 @@ export function wordHoldMarginMs(word) {
 }
 
 // Kata aktif pindah pada start kata berikutnya + margin diskalakan —
-// Margin ini tetap berlaku di atas LYRIC_LEAD_MS. Selama vokal
+// Tanpa lead tampilan (LYRIC_LEAD_MS = 0). Selama vokal
 // masih menahan kata ini, indeks tetap di sini.
 export function activeWordIndex(line, posMs) {
   if (!line || !line.words) return -1;

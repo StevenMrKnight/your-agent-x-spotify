@@ -17,12 +17,14 @@
 // highlight menetap di kata yang ditahan ("you") sampai kata berikutnya
 // ("too") benar-benar mulai.
 //
-// Drift kecil (epoch snapshot berikutnya bergeser puluhan-ratusan ms)
-// dulu diabaikan selamanya bila <400 ms, jadi lirik bisa menetap meleset.
-// Sekarang drift kecil dikoreksi halus: epoch digeser smoothstep ke nilai
-// baru dalam ~1 detik. Laju posisi tidak pernah negatif (monoton, tidak
-// mundur) dan tidak pernah membengkok jauh dari 1.00x. Seek besar tetap
-// butuh dua poll sepakat; poll outlier tunggal tetap dibuang.
+// Drift kecil (<=600 ms) dikoreksi halus: epoch digeser smoothstep ke
+// nilai baru dalam ~1 detik, monoton tidak mundur. Selisih lebih besar
+// dari itu BUKAN dikejar pelan-pelan dan BUKAN ditutup lead tampilan:
+// atas pilihan pemilik (2026-12-25) lirik langsung LOMPAT (timeskip/
+// snap) ke baris/kata yang sedang dinyanyikan pada frame itu juga.
+// Lompatan sangat besar (>5 dtk) masih diperlakukan seek/outlier:
+// butuh dua poll sepakat sebelum epoch dipindah. Snapshot yang posisi
+// tersiratnya mustahil (di luar durasi lagu) selalu ditolak.
 
 // Snapshot playing hanya basi bila MUSTAHIL secara aritmetika:
 // progress+umur melewati durasi+margin wajar, atau timestamp berada
@@ -42,8 +44,8 @@
 // basi di-anchor provisional: posisi terakhir yang diketahui
 // (progressMs) pada saat snapshot diterima, lalu jam lokal
 // mengekstrapolasinya 1.00x selama playing — countdown bergerak tiap
-// detik. Snapshot segar berikutnya mengoreksi epoch provisional ke
-// epoch sebenarnya secara halus (kontinu, tanpa lompat kasar).
+// detik. Snapshot segar berikutnya melompatkan epoch provisional ke
+// epoch sebenarnya (snap bila selisih >600 ms, halus bila kecil).
 // Snapshot beku normal (progress di tengah, timestamp menua) BUKAN
 // basi: ekstrapolasi epoch-nya memang benar.
 // Margin wajar di atas durasi sebelum snapshot dinyatakan mustahil
@@ -64,8 +66,14 @@ export function isStaleSnapshot(snap, clockOffsetMs = 0) {
 }
 
 export const SEEK_TOLERANCE_MS = 400;
-// Drift di atas ini dianggap seek/outlier, bukan koreksi halus.
-export const DRIFT_CORRECT_MAX_MS = 1500;
+// Drift <= ini dikoreksi halus monoton; di atasnya lirik lompat (snap)
+// langsung ke posisi sebenarnya, tidak mengejar pelan-pelan.
+export const DRIFT_CORRECT_MAX_MS = 600;
+export const SNAP_THRESHOLD_MS = DRIFT_CORRECT_MAX_MS;
+// Snap seketika hanya untuk selisih wajar tertinggal/kepagian. Lompatan
+// lebih besar dari ini bisa seek pengguna atau poll outlier: butuh dua
+// poll sepakat (atau snap pada poll kedua yang konsisten).
+export const SNAP_MAX_MS = 5000;
 // Di bawah ini drift dianggap derau timestamp, tidak dikoreksi.
 export const DRIFT_DEADBAND_MS = 40;
 
@@ -126,7 +134,8 @@ export class SyncClock {
     this.stale = false; // snapshot terakhir basi: epoch belum terkunci
     // Epoch provisional dari snapshot basi: anchor lokal (progressMs
     // saat diterima) yang diekstrapolasi jam lokal supaya posisi &
-    // countdown tetap bergerak; dikoreksi halus saat snapshot segar.
+    // countdown tetap bergerak; di-snap ke epoch sebenarnya saat
+    // snapshot segar datang bila selisihnya >600 ms.
     this.provisional = false;
   }
 
@@ -176,10 +185,10 @@ export class SyncClock {
     let durationMs = drift < 0
       ? Math.max(1000, Math.abs(drift) * 10)
       : Math.max(1000, Math.abs(drift) / 0.3);
-    // Pemulihan dari anchor provisional (snapshot basi): posisi bisa
-    // meleset detik-detik, menunggu koreksi 1,15x berarti lirik salah
-    // lama. Durasi dibatasi supaya konvergen dalam ~2,5 dtk, tetap
-    // kontinu (tanpa lompat kasar). Untuk drift positif (posisi harus
+    // Koreksi halus hanya untuk selisih kecil (<=600 ms; pemulihan
+    // provisional yang meleset jauh di-snap di ingest, bukan di sini).
+    // maxDurationMs membatasi durasi koreksi kecil itu. Untuk drift
+    // positif (posisi harus
     // mundur) durasi minimal dijaga >=1,7x drift agar posisi tetap
     // monoton maju, tidak berbalik arah.
     if (Number.isFinite(maxDurationMs)) {
@@ -193,9 +202,9 @@ export class SyncClock {
   // snapshot: { uri, progressMs, timestampMs, isPlaying, durationMs,
   //             receivedAtMs? } — timestampMs/progressMs dalam waktu server,
   // receivedAtMs dalam waktu client (untuk memulai koreksi drift).
-  // Mengembalikan event: { trackChanged, seeked, paused, resumed }
+  // Mengembalikan event: { trackChanged, seeked, snapped, paused, resumed, stale }
   ingest(snap, nowMs) {
-    const ev = { trackChanged: false, seeked: false, paused: false, resumed: false, stale: false };
+    const ev = { trackChanged: false, seeked: false, snapped: false, paused: false, resumed: false, stale: false };
     if (!snap || !snap.uri) return ev;
     const now = Number.isFinite(nowMs) ? nowMs
       : Number.isFinite(snap.receivedAtMs) ? snap.receivedAtMs
@@ -204,6 +213,19 @@ export class SyncClock {
     const impliedEpoch = snap.timestampMs - snap.progressMs;
     const stale = isStaleSnapshot(snap, this.clockOffsetMs);
     ev.stale = stale;
+    // Outlier mustahil lagu yang sama: posisi tersirat snapshot segar
+    // berada di luar durasi lagu (atau progress negatif). Jangan snap,
+    // jangan pindahkan epoch — tampilan tetap di posisi terpercaya.
+    if (snap.uri === this.uri && snap.isPlaying && !stale &&
+        (Number.isFinite(nowMs) || Number.isFinite(snap.receivedAtMs))) {
+      const impliedPosMs = (now + this.clockOffsetMs) - impliedEpoch;
+      const dur = snap.durationMs || this.durationMs;
+      if (!Number.isFinite(impliedPosMs) || snap.progressMs < 0 ||
+          impliedPosMs < -STALE_DURATION_MARGIN_MS ||
+          (dur > 0 && impliedPosMs > dur + STALE_DURATION_MARGIN_MS)) {
+        return ev;
+      }
+    }
 
     if (snap.uri !== this.uri) {
       this.uri = snap.uri;
@@ -216,7 +238,7 @@ export class SyncClock {
         // Basi tapi lagu jalan: anchor provisional dari posisi
         // terakhir yang diketahui pada jam lokal saat diterima.
         // Posisi/countdown bergerak 1.00x, tidak membeku menunggu
-        // Spotify dibuka; snapshot segar mengoreksinya halus.
+        // Spotify dibuka; snapshot segar melompatkannya ke posisi asli.
         this.epochMs = (now + this.clockOffsetMs) - snap.progressMs;
         this.provisional = true;
       } else if (this.playing) {
@@ -261,13 +283,19 @@ export class SyncClock {
     }
 
     if (this.provisional && this.epochMs !== null) {
-      // Snapshot segar pertama sesudah basi: koreksi epoch provisional
-      // ke epoch sebenarnya secara halus & kontinu — posisi tidak
-      // melompat kasar, konvergen <=~2,5 dtk (drift positif monoton).
+      // Snapshot segar pertama sesudah basi: epoch provisional hanya
+      // tebakan lokal. Selisih >600 ms -> LOMPAT seketika ke baris/kata
+      // yang sedang dinyanyikan (pilihan pemilik, menggantikan lead);
+      // selisih kecil dikoreksi halus monoton seperti drift biasa.
       this.playing = true;
       this.provisional = false;
       this.pendingSeekEpochMs = null;
-      if (Math.abs(impliedEpoch - this.effectiveEpochMs(now)) > DRIFT_DEADBAND_MS) {
+      const drift = impliedEpoch - this.effectiveEpochMs(now);
+      if (Math.abs(drift) > SNAP_THRESHOLD_MS) {
+        this.epochMs = impliedEpoch;
+        this.correction = null;
+        ev.snapped = true;
+      } else if (Math.abs(drift) > DRIFT_DEADBAND_MS) {
         this.startCorrection(impliedEpoch, now, 2500);
       } else {
         this.epochMs = impliedEpoch;
@@ -294,7 +322,7 @@ export class SyncClock {
       return ev;
     }
     if (Math.abs(drift) <= DRIFT_CORRECT_MAX_MS) {
-      // Drift kecil: koreksi halus sampai tuntas, jangan diabaikan.
+      // Drift kecil (<=600 ms): koreksi halus sampai tuntas, monoton.
       // Bila koreksi ke target yang sama sudah berjalan, biarkan selesai.
       if (!this.correction ||
           Math.abs(this.correction.toEpochMs - impliedEpoch) > DRIFT_DEADBAND_MS) {
@@ -303,8 +331,20 @@ export class SyncClock {
       this.pendingSeekEpochMs = null;
       return ev;
     }
-    // Lompatan besar: seek sungguhan atau poll outlier. Butuh dua poll
-    // sepakat sebelum epoch dipindah mendadak.
+    if (Math.abs(drift) <= SNAP_MAX_MS) {
+      // Tertinggal/kepagian >600 ms: LOMPAT seketika ke posisi
+      // sebenarnya — lirik langsung di baris/kata yang dinyanyikan,
+      // tanpa lead dan tanpa mengejar pelan-pelan. Cache render di
+      // app berbasis rentang posisi, jadi frame berikutnya menggambar
+      // baris baru (atau kata baru dalam baris yang sama).
+      this.epochMs = impliedEpoch;
+      this.correction = null;
+      this.pendingSeekEpochMs = null;
+      ev.snapped = true;
+      return ev;
+    }
+    // Lompatan sangat besar: seek sungguhan atau poll outlier. Butuh
+    // dua poll sepakat; poll kedua yang konsisten men-snap epoch.
     if (
       this.pendingSeekEpochMs !== null &&
       Math.abs(impliedEpoch - this.pendingSeekEpochMs) <= SEEK_TOLERANCE_MS
