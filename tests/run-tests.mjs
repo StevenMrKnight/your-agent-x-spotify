@@ -2,6 +2,7 @@
 import assert from 'node:assert';
 import {
   SyncClock, CalibrationStore, ClockOffsetEstimator, isStaleSnapshot,
+  GLOBAL_BIAS_MIN_MS, offsetSampleServerMs,
 } from '../assets/js/sync.js';
 import {
   parseLrc, parseLyricsFile, selectCandidate, countSyllables,
@@ -434,7 +435,7 @@ check('kalibrasi per URI + bias global, tap jauh diabaikan', () => {
   const store = new CalibrationStore(storage);
   assert.equal(store.calibrate('uri-a', 10400, [10000, 14000]), -400);
   assert.equal(store.offsetFor('uri-a'), -400);
-  assert.equal(store.offsetFor('uri-lain'), -400); // bias global
+  assert.equal(store.offsetFor('uri-lain'), GLOBAL_BIAS_MIN_MS); // bias global dibatasi
   assert.equal(store.calibrate('uri-b', 50000, [10000, 14000]), null); // terlalu jauh
   const reloaded = new CalibrationStore(storage);
   assert.equal(reloaded.offsetFor('uri-a'), -400);
@@ -748,6 +749,119 @@ check('bias global positif tidak memajukan lagu belum terkalibrasi', () => {
   assert.equal(store.calibrate('uri-a', 9200, [10000, 14000]), 800);
   assert.equal(store.offsetFor('uri-a'), 800); // per lagu tetap berlaku
   assert.equal(store.offsetFor('uri-dinda'), 0); // lagu lain TIDAK dimajukan
+});
+
+check('bias global negatif besar tidak menyeret lagu baru tertinggal (Baby Doll)', () => {
+  const mem = new Map();
+  const storage = { getItem: k => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
+  const store = new CalibrationStore(storage);
+  // Kalibrasi lagu-lagu lain semuanya sekitar -2 dtk.
+  store.calibrate('uri-a', 12000, [10000, 14000]);
+  store.calibrate('uri-b', 11800, [10000, 14000]);
+  store.calibrate('uri-c', 12200, [10000, 14000]);
+  assert.equal(store.offsetFor('uri-a'), -2000); // per lagu tetap utuh
+  // Lagu belum-terkalibrasi (Baby Doll) hanya ditahan maks 300 ms,
+  // bukan 2 dtk tertinggal dari vokal.
+  assert.equal(store.offsetFor('spotify:track:525sHGS4t4GYsFvD3TDWHZ'), GLOBAL_BIAS_MIN_MS);
+});
+
+check('snapshot beku melewati durasi: anchor ulang, tidak membeku di lagu-habis (Baby Doll)', () => {
+  const t0 = 1_798_182_144_123; // timestamp snapshot live Baby Doll
+  const snap = {
+    uri: 'spotify:track:525sHGS4t4GYsFvD3TDWHZ', progressMs: 0,
+    timestampMs: t0, isPlaying: true, durationMs: 208000,
+  };
+  const clock = new SyncClock();
+  // Saat laporan: snapshot berumur ~108,9 dtk, posisi ekstrapolasi
+  // ~108,9 dtk (interlude), belum basi.
+  clock.ingest({ ...snap, receivedAtMs: t0 + 108861 }, t0 + 108861);
+  assert.equal(clock.positionMs(t0 + 108861), 108861);
+  assert.equal(clock.stale, false);
+  // Snapshot identik terus datang sesudah lagu seharusnya habis
+  // (umur 218 dtk > durasi 208 dtk) tapi status tetap PLAYING:
+  // epoch lama terbukti bukan posisi asli. Anchor ulang provisional
+  // dari progress, posisi bergerak lagi, bukan membeku di durasi.
+  const ev = clock.ingest({ ...snap, receivedAtMs: t0 + 218096 }, t0 + 218096);
+  assert.equal(ev.stale, true);
+  assert.equal(ev.snapped, true);
+  assert.equal(clock.provisional, true);
+  assert.equal(clock.positionMs(t0 + 218096), 0);
+  assert.equal(clock.positionMs(t0 + 219096), 1000);
+  // Snapshot segar berikutnya melompatkan ke posisi sebenarnya.
+  const ev2 = clock.ingest({
+    ...snap, progressMs: 30000, timestampMs: t0 + 219000,
+    receivedAtMs: t0 + 219100,
+  }, t0 + 219100);
+  assert.equal(ev2.snapped, true);
+  assert.ok(Math.abs(clock.positionMs(t0 + 219100) - 30100) < 50);
+});
+
+check('snapshot beku: offset jam dari waktu server respons, snap lompat ke baris dinyanyikan', () => {
+  const t0 = 1_798_182_144_123;
+  // Snapshot Baby Doll beku: progress 0, timestamp 108,9 dtk tua.
+  // Timestamp-nya tidak layak sampel offset; waktu server respons
+  // (header Date) yang dipakai, +500 ms titik tengah presisi detik.
+  const frozen = {
+    uri: 'spotify:track:525sHGS4t4GYsFvD3TDWHZ', progressMs: 0,
+    timestampMs: t0, sentAtMs: t0 + 108500, receivedAtMs: t0 + 108861,
+    serverNowMs: t0 + 108000, isPlaying: true, durationMs: 208000,
+  };
+  assert.equal(offsetSampleServerMs(frozen), t0 + 108500);
+  // Timestamp snapshot adalah cap perubahan state, bukan waktu
+  // respons: walau masih "segar" (<30 dtk) ia tidak dipakai sampel
+  // offset bila serverNowMs ada. Tanpa serverNowMs, timestamp
+  // jadi fallback (estimator yang menilai kelayakannya).
+  const fresh = { ...frozen, timestampMs: t0 + 108700 };
+  assert.equal(offsetSampleServerMs(fresh), t0 + 108500);
+  assert.equal(offsetSampleServerMs({ ...fresh, serverNowMs: undefined }), t0 + 108700);
+  // Estimator menerima sampel beku itu dan mengoreksi skew jam:
+  // jam client 2 dtk di belakang server -> offset ~+2 dtk terdeteksi
+  // bertahap (dibatasi 150 ms/sampel), bukan ditolak selamanya.
+  const est = new ClockOffsetEstimator();
+  const clientSkew = -2000;
+  for (let i = 0; i < 20; i++) {
+    const sent = t0 + 108500 + i * 500 + clientSkew;
+    est.addSample({
+      sentMs: sent, receivedMs: sent + 361,
+      serverMs: offsetSampleServerMs({
+        ...frozen, sentAtMs: sent, receivedAtMs: sent + 361,
+        serverNowMs: t0 + 108000 + i * 500,
+      }),
+    });
+  }
+  assert.ok(est.offsetMs > 1500, `offset terkoreksi ${est.offsetMs}ms`);
+
+  // Aturan pemilik: "Kalau lirik tertinggal, lompat ke baris yang
+  // sedang dinyanyikan." Posisi tepercaya baru yang 8,6 dtk di depan
+  // ekstrapolasi lama -> snap seketika (bukan merayap, bukan tunggu
+  // baris berikutnya), frame yang sama sudah di baris bridge.
+  const clock = new SyncClock();
+  clock.ingest(frozen, t0 + 108861);
+  assert.equal(clock.positionMs(t0 + 108861), 108861); // interlude
+  const lines = prepareLines([
+    { startMs: 85100, endMs: null, text: 'Lalu kau kutinggal pergi', words: null },
+    { startMs: 116860, endMs: null, text: 'Kuingin kau rasakan', words: null },
+    { startMs: 120000, endMs: null, text: 'Apa yang dulu kau lakukan', words: null },
+  ]);
+  assert.notEqual(lineState(lines, clock.positionMs(t0 + 108861)).phase, 'active');
+  // Selisih 8,6 dtk (>5 dtk) diperlakukan seek/outlier: poll segar
+  // pertama ditahan, poll kedua yang sepakat (350 ms kemudian)
+  // langsung LOMPAT — bukan merayap mengejar, bukan menunggu baris
+  // berikutnya. Selisih 600 ms-5 dtk snap pada poll pertama juga.
+  const trusted = {
+    ...frozen, progressMs: 117500, timestampMs: t0 + 108861,
+    receivedAtMs: t0 + 108861,
+  };
+  clock.ingest(trusted, t0 + 108861);
+  const ev = clock.ingest({
+    ...trusted, progressMs: 117850, timestampMs: t0 + 109211,
+    receivedAtMs: t0 + 109211,
+  }, t0 + 109211);
+  assert.equal(ev.seeked, true);
+  assert.equal(clock.positionMs(t0 + 109211), 117850);
+  const st = lineState(lines, clock.positionMs(t0 + 109211));
+  assert.equal(st.phase, 'active');
+  assert.equal(lines[st.index].text, 'Kuingin kau rasakan');
 });
 
 check('offset jam tidak melompat mendadak antar sampel', () => {
