@@ -136,12 +136,18 @@ function reanchorWordLines(wordLines, lrcLines) {
   const lrcText = lrcLines.filter(l => l.text);
   if (!wordText.length || !lrcText.length) return wordLines;
 
-  // Pasangkan baris secara monoton berdasarkan kemiripan teks.
+  // Pasangkan baris secara monoton berdasarkan kemiripan teks KUAT.
+  // Ambang longgar berbahaya: baris gabungan lyricsfile "Toss your dirty
+  // shoes in my washing machine heart" (7580) mirip 0,55 dengan sub-baris
+  // kedua syncedLyrics "In my washing machine heart" (9470) — pasangan
+  // gabungan-vs-pecahan itu memicu re-anchor palsu yang menggeser semua
+  // kata ~1,9 dtk (Washing Machine Heart). Re-anchor asli (Out of Touch)
+  // memasangkan teks yang nyaris identik, jadi ambang 0,75 aman.
   const pairs = new Map(); // indeks wordText -> indeks lrcText
   let cursor = 0;
   wordText.forEach((wl, wi) => {
     let bestIdx = -1;
-    let bestSim = 0.5;
+    let bestSim = 0.75;
     for (let li = cursor; li < Math.min(lrcText.length, cursor + 6); li++) {
       const sim = textSimilarity(wl.text, lrcText[li].text);
       if (sim > bestSim) { bestSim = sim; bestIdx = li; }
@@ -157,6 +163,16 @@ function reanchorWordLines(wordLines, lrcLines) {
     lrcText[li].startMs - wordText[wi].startMs);
   const medianDelta = median(deltas);
   if (Math.abs(medianDelta) <= 750) return wordLines; // sudah selaras
+  // Offset versi-beda yang asli sistematis: banyak pasangan kuat dan
+  // mayoritas delta searah serta besar (Out of Touch: 40 pasangan,
+  // delta -3,9 s/d -13 dtk karena versi album memanjang per bagian —
+  // besarnya berubah, arahnya tidak). Sedikit pasangan atau delta
+  // berlawanan arah berarti pasangan barisnya yang salah.
+  const systematic = deltas.filter(d =>
+    Math.sign(d) === Math.sign(medianDelta) && Math.abs(d) > 750);
+  if (pairs.size < 5 || systematic.length < deltas.length * 0.6) {
+    return wordLines;
+  }
 
   return wordLines.map((l) => {
     const wi = wordText.indexOf(l);
@@ -404,6 +420,29 @@ export function selectCandidate(candidates, durationMs, opts = {}) {
   // kandidat Sped Up-nya lewat aturan drift di bawah).
   const finish = (picked) => {
     if (!picked) return picked;
+    // Koreksi geser sistematis ke median konsensus: kandidat terpilih
+    // (sering word-sync) bisa konsisten bergeser 150–1500 ms dari
+    // konsensus baris kandidat lain — itu delay/kecepatan tetap di
+    // semua kata. Geser semua timestamp baris+kata sama besar.
+    // Syarat ketat supaya tidak merusak yang sudah pas: cukup pasangan,
+    // mayoritas deviasi dekat median geser, dan bukan drift progresif
+    // (sped-up tetap ditolak di bawah, bukan "dikoreksi").
+    if (picked.consensusShiftMs === undefined &&
+        picked.shift !== undefined && picked.shift !== null &&
+        Math.abs(picked.shift) >= 150 && Math.abs(picked.shift) <= 1500 &&
+        picked.shiftConsistent) {
+      const delta = -Math.round(picked.shift);
+      picked = {
+        ...picked,
+        lines: picked.lines.map(l => ({
+          ...l,
+          startMs: l.startMs + delta,
+          endMs: l.endMs !== null && l.endMs !== undefined ? l.endMs + delta : null,
+          words: l.words ? l.words.map(w => ({ ...w, startMs: w.startMs + delta })) : null,
+        })),
+        consensusShiftMs: delta,
+      };
+    }
     const version = opts.version || null;
     if ((version === 'sped-up' || version === 'slowed') &&
         picked.duration && durationMs &&
@@ -485,6 +524,12 @@ export function selectCandidate(candidates, durationMs, opts = {}) {
     // lebih dekat konsensus; penalti durasi metadata tidak boleh membatalkannya.
     const wordSyncBonus = p.wordSync ? 900 : 0;
     p.deviation = deviation;
+    p.shift = shift;
+    p.drift = drift;
+    // Geser dianggap sistematis bila cukup pasangan dan mayoritas
+    // deviasi berkumpul di dekat median geser, tanpa drift progresif.
+    p.shiftConsistent = pairs.length >= 5 && Math.abs(drift) <= 500 &&
+      pairs.filter(x => Math.abs(x.dev - shift) <= 250).length >= pairs.length * 0.6;
     p.score = deviation + durationPenalty - wordSyncBonus;
     if (!best || p.score < best.score) best = p;
   }
