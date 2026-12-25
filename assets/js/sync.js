@@ -121,6 +121,25 @@ export class ClockOffsetEstimator {
   }
 }
 
+// Waktu server mana yang layak jadi sampel offset jam untuk snapshot
+// ini. timestamp snapshot Spotify adalah cap PERUBAHAN STATE terakhir
+// (mis. lagu mulai, progress membeku di 0), bukan waktu server saat
+// respons dibuat — memakainya sebagai sampel offset menyeret offset
+// mundur sampai 150 ms/poll selama intro (umur timestamp <30 dtk
+// masih lolos estimator), dan untuk snapshot beku lama (Baby Doll
+// 2026-12-25: progress 0 + timestamp identik berpoll-poll) sampelnya
+// ditolak estimator sehingga skew jam client tidak pernah terkoreksi
+// dan epoch ekstrapolasi meleset diam-diam (snapshot identik = drift
+// selalu 0, snap tidak pernah tahu). Jadi sampel offset selalu dari
+// waktu server saat respons dibuat (serverNowMs dari header Date,
+// presisi detik, +500 ms titik tengahnya) bila tersedia; timestamp
+// hanya fallback bila header Date tidak ada.
+export function offsetSampleServerMs(snap) {
+  if (!snap) return null;
+  if (Number.isFinite(snap.serverNowMs)) return snap.serverNowMs + 500;
+  return snap.timestampMs;
+}
+
 export class SyncClock {
   constructor() {
     this.uri = null;
@@ -252,6 +271,29 @@ export class SyncClock {
     }
 
     if (stale) {
+      // Snapshot beku yang sama terus datang sementara ekstrapolasi
+      // epoch sudah melewati durasi lagu + margin dan statusnya tetap
+      // PLAYING (Baby Doll 2026-12-25: progress 0 + timestamp tetap
+      // identik bahkan 30+ dtk sesudah lagu seharusnya habis): epoch
+      // lama terbukti bukan lagi posisi asli — lagu diputar ulang /
+      // state berubah tanpa snapshot segar. Mempertahankannya membuat
+      // lirik membeku di screen lagu-habis sementara musik jalan
+      // (terasa delay total). Anchor ulang provisional dari progress
+      // snapshot pada jam lokal; snapshot segar berikutnya melompatkan
+      // ke posisi sebenarnya lewat jalur provisional di bawah.
+      const dur = snap.durationMs || this.durationMs;
+      if (this.playing && this.epochMs !== null && dur > 0 &&
+          snap.progressMs < dur - STALE_DURATION_MARGIN_MS &&
+          (now + this.clockOffsetMs) - this.effectiveEpochMs(now) >
+            dur + STALE_DURATION_MARGIN_MS) {
+        this.epochMs = (now + this.clockOffsetMs) - snap.progressMs;
+        this.correction = null;
+        this.pendingSeekEpochMs = null;
+        this.provisional = true;
+        this.stale = true;
+        ev.snapped = true;
+        return ev;
+      }
       // Lagu sama, snapshot basi: epoch terkunci/provisional jangan
       // ditimpa data tua dan jangan di-anchor ulang (itu membekukan/
       // mengulang countdown). Ekstrapolasi lokal jalan terus;
@@ -372,6 +414,15 @@ export class SyncClock {
   }
 }
 
+// Bias global negatif yang dibagikan ke lagu belum-terkalibrasi
+// dibatasi segini: kalibrasi lagu lain bisa -2 dtk (jam lagu itu
+// tertinggal), dan membagikannya utuh membuat lirik lagu baru yang
+// sebenarnya pas tampil detik-detik TERTINGGAL dari vokal (laporan
+// Baby Doll 2026-12-25). -300 ms cukup sebagai perlindungan kata
+// ditahan tanpa menyeret lagu baru ke belakang. Offset per lagu yang
+// benar-benar dikalibrasi tidak dibatasi aturan ini.
+export const GLOBAL_BIAS_MIN_MS = -300;
+
 // Kalibrasi double-tap: offset per URI + bias global (median kalibrasi
 // terakhir) untuk lagu yang belum pernah dikalibrasi. Tanpa UI tambahan.
 export class CalibrationStore {
@@ -410,8 +461,9 @@ export class CalibrationStore {
     // kalibrasi positif di satu lagu (jamnya tertinggal) belum tentu
     // berlaku di lagu lain, dan memajukan posisi membuat highlight
     // loncat dari kata yang masih ditahan. Bias negatif (menahan)
-    // tetap dibagikan; positif hanya berlaku per lagu yang dikalibrasi.
-    return Math.min(0, this.globalBiasMs());
+    // dibagikan hanya sampai GLOBAL_BIAS_MIN_MS: lebih dari itu lirik
+    // lagu baru tertinggal dari vokal gara-gara kalibrasi lagu lain.
+    return Math.max(GLOBAL_BIAS_MIN_MS, Math.min(0, this.globalBiasMs()));
   }
 
   // Tap tepat saat baris mulai dinyanyikan: offset membuat posisi tampil
