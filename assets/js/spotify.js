@@ -149,7 +149,16 @@ async function api(path, options = {}, meta = null) {
       ...options,
       headers: { Authorization: 'Bearer ' + token, ...(options.headers || {}) },
     });
-    if (meta) meta.receivedMs = Date.now();
+    if (meta) {
+      meta.receivedMs = Date.now();
+      // Waktu server saat respons dibuat (header Date, presisi detik):
+      // sumber offset jam bila timestamp snapshot beku/lama sehingga
+      // tidak layak jadi sampel (lihat offsetSampleServerMs).
+      const dateHeader = res.headers && res.headers.get
+        ? res.headers.get('date') : null;
+      const serverNow = dateHeader ? Date.parse(dateHeader) : NaN;
+      if (Number.isFinite(serverNow)) meta.serverNowMs = serverNow;
+    }
     return res;
   };
   let res = await doFetch();
@@ -184,6 +193,7 @@ export async function currentlyPlaying() {
       timestampMs: data.timestamp ?? Date.now(),
       sentAtMs: meta.sentMs,
       receivedAtMs: meta.receivedMs,
+      serverNowMs: meta.serverNowMs,
     };
   }
   return {
@@ -197,6 +207,7 @@ export async function currentlyPlaying() {
     timestampMs: data.timestamp ?? Date.now(),
     sentAtMs: meta.sentMs,
     receivedAtMs: meta.receivedMs,
+    serverNowMs: meta.serverNowMs,
     isPlaying: !!data.is_playing,
   };
 }
