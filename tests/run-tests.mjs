@@ -41,17 +41,27 @@ check('snapshot beku: posisi dari timestamp, bukan progress mentah', () => {
   assert.ok(Math.abs(clock.positionMs(t0 + 3000) - 78000) < 50);
 });
 
-check('poll outlier tunggal diabaikan, seek butuh dua poll sepakat', () => {
+check('tertinggal >600ms lompat seketika, seek besar dua poll, outlier mustahil ditolak', () => {
   const clock = new SyncClock();
   const t0 = 1_700_000_000_000;
   clock.ingest({ uri: 'u', progressMs: 10000, timestampMs: t0, isPlaying: true, durationMs: 200000 });
-  // outlier: epoch menyimpang 3 dtk sekali saja
-  let ev = clock.ingest({ uri: 'u', progressMs: 13000, timestampMs: t0 + 1000, isPlaying: true, durationMs: 200000 });
+  // Tertinggal 2 dtk (tampilan 11 dtk, sebenarnya 13 dtk): LOMPAT
+  // seketika ke baris yang sedang dinyanyikan, frame itu juga.
+  let ev = clock.ingest({ uri: 'u', progressMs: 13000, timestampMs: t0 + 1000, isPlaying: true, durationMs: 200000, receivedAtMs: t0 + 1000 });
+  assert.equal(ev.snapped, true);
   assert.equal(ev.seeked, false);
-  assert.ok(Math.abs(clock.positionMs(t0 + 1000) - 11000) < 50);
-  // kembali normal -> pending dibuang
-  clock.ingest({ uri: 'u', progressMs: 11000, timestampMs: t0 + 1000, isPlaying: true, durationMs: 200000 });
-  // seek sungguhan +10 dtk: poll pertama ditahan, kedua diterima
+  assert.ok(Math.abs(clock.positionMs(t0 + 1000) - 13000) < 50);
+  // Kepagian 2 dtk juga lompat balik ke posisi sebenarnya.
+  ev = clock.ingest({ uri: 'u', progressMs: 12000, timestampMs: t0 + 2000, isPlaying: true, durationMs: 200000, receivedAtMs: t0 + 2000 });
+  assert.equal(ev.snapped, true);
+  assert.ok(Math.abs(clock.positionMs(t0 + 2000) - 12000) < 50);
+  // Outlier tunggal MUSTAHIL (posisi tersirat melewati durasi):
+  // tidak snap, epoch tidak pindah.
+  ev = clock.ingest({ uri: 'u', progressMs: 250000, timestampMs: t0 + 3000, isPlaying: true, durationMs: 200000, receivedAtMs: t0 + 3000 });
+  assert.equal(ev.snapped, false);
+  assert.equal(ev.seeked, false);
+  assert.ok(Math.abs(clock.positionMs(t0 + 3000) - 13000) < 50);
+  // seek sungguhan +10 dtk: poll pertama ditahan, kedua yang konsisten men-snap
   ev = clock.ingest({ uri: 'u', progressMs: 22000, timestampMs: t0 + 2000, isPlaying: true, durationMs: 200000 });
   assert.equal(ev.seeked, false);
   ev = clock.ingest({ uri: 'u', progressMs: 23000, timestampMs: t0 + 3000, isPlaying: true, durationMs: 200000 });
@@ -447,30 +457,26 @@ check('kata ditahan tetap aktif sampai start kata berikutnya + margin', () => {
   assert.equal(activeWordIndex(line, 11800 + WORD_HOLD_MARGIN_MS), 1); // baru pindah
 });
 
-check('lead lirik +120ms: posisi lirik maju, countdown & lagu habis mentah, you->too terjaga', () => {
-  assert.equal(LYRIC_LEAD_MS, 120);
-  assert.equal(lyricPositionMs(10000), 10120);
-  assert.equal(lyricPositionMs(10000, -300), 9820); // kalibrasi di atas lead
-  // Countdown intro memakai posisi mentah: tidak berubah oleh lead.
+check('tanpa lead: posisi lirik = mentah + kalibrasi, you->too terjaga penuh', () => {
+  assert.equal(LYRIC_LEAD_MS, 0);
+  assert.equal(lyricPositionMs(10000), 10000);
+  assert.equal(lyricPositionMs(10000, -300), 9700); // hanya kalibrasi
+  // Countdown intro dan screen lagu habis memakai posisi mentah.
   assert.equal(countdownSeconds(160000, 149999), 11);
-  // Kalau lead ikut masuk countdown, angka ini jadi 10 — app memakai mentah.
-  assert.equal(countdownSeconds(160000, lyricPositionMs(149999)), 10);
-  // Screen lagu habis memakai posisi mentah.
   assert.equal(isTrackEnded({ positionMs: 230900, durationMs: 231000, playing: true }), false);
   assert.equal(isTrackEnded({ positionMs: 231000, durationMs: 231000, playing: true }), true);
-  // Kata ditahan: highlight pindah pada start too + margin - lead,
-  // tidak sebelum itu.
+  // Kata ditahan: highlight pindah pada start too + margin penuh,
+  // tidak lebih awal (tidak ada lead yang memajukan).
   const lines = prepareLines([{
     startMs: 10000, endMs: 14000, text: 'you too',
     words: [{ text: 'you', startMs: 10000 }, { text: 'too', startMs: 11800 }],
   }]);
   const line = lines[0];
-  const switchRaw = 11800 + WORD_HOLD_MARGIN_MS - LYRIC_LEAD_MS;
-  assert.equal(activeWordIndex(line, lyricPositionMs(switchRaw - 1)), 0);
-  assert.equal(activeWordIndex(line, lyricPositionMs(switchRaw)), 1);
-  // Kata pertama baris masuk 120ms lebih awal.
-  assert.equal(activeWordIndex(line, lyricPositionMs(10000 - LYRIC_LEAD_MS)), 0);
-  assert.equal(activeWordIndex(line, lyricPositionMs(10000 - LYRIC_LEAD_MS - 1)), -1);
+  assert.equal(activeWordIndex(line, lyricPositionMs(11800 + WORD_HOLD_MARGIN_MS - 1)), 0);
+  assert.equal(activeWordIndex(line, lyricPositionMs(11800 + WORD_HOLD_MARGIN_MS)), 1);
+  // Kata pertama baris masuk tepat di start-nya, tidak lebih awal.
+  assert.equal(activeWordIndex(line, lyricPositionMs(9999)), -1);
+  assert.equal(activeWordIndex(line, lyricPositionMs(10000)), 0);
 });
 
 check('isian kata ditahan mengikuti durasi tahan, tidak selesai lebih awal', () => {
@@ -1063,8 +1069,8 @@ await (async () => {
   // 14) Snapshot basi (No Surprises: PLAYING progress 0, timestamp
   //     234 dtk tua) tidak mengunci epoch salah DAN tidak membekukan
   //     posisi: anchor provisional lokal mengekstrapolasi countdown,
-  //     snapshot segar mengoreksi halus tanpa lompat kasar. Snapshot
-  //     beku normal bukan basi.
+  //     snapshot segar melompatkan (snap) ke baris yang dinyanyikan.
+  //     Snapshot beku normal bukan basi.
   {
     const t0 = 1_800_000_000_000;
     const staleSnap = {
@@ -1116,28 +1122,30 @@ await (async () => {
     // Snapshot basi berulang lagu sama tidak meng-anchor ulang.
     clock.ingest({ ...staleSnap, receivedAtMs: t0 + 3000 }, t0 + 3000);
     assert.equal(clock.positionMs(t0 + 3000), 3000);
-    // Snapshot segar: lagu sebenarnya di 30 dtk. Koreksi kontinu:
-    // posisi tepat sebelum & sesudah ingest sama (tanpa lompat kasar),
-    // konvergen ke posisi sebenarnya dalam <=2,5 dtk, monoton maju.
+    // Snapshot segar: lagu sebenarnya di 30 dtk, tampilan provisional
+    // baru 1,1 dtk. LOMPAT seketika ke posisi sebenarnya (timeskip ke
+    // baris yang sedang dinyanyikan), bukan mengejar halus 2,5 dtk.
     const clock2 = new SyncClock();
     clock2.ingest(staleSnap, t0);
     const before = clock2.positionMs(t0 + 1100);
+    assert.equal(before, 1100);
     const ev2 = clock2.ingest({
       ...staleSnap, progressMs: 30000, timestampMs: t0 + 1000, receivedAtMs: t0 + 1100,
     }, t0 + 1100);
     assert.equal(ev2.stale, false);
+    assert.equal(ev2.snapped, true);
     assert.equal(clock2.stale, false);
     assert.equal(clock2.provisional, false);
-    assert.ok(Math.abs(clock2.positionMs(t0 + 1100) - before) < 50,
-      `lompat kasar ${before} -> ${clock2.positionMs(t0 + 1100)}`);
-    let prev = before;
+    assert.ok(Math.abs(clock2.positionMs(t0 + 1100) - 30100) < 50,
+      `snap ke posisi sebenarnya ${clock2.positionMs(t0 + 1100)}`);
+    let prev = clock2.positionMs(t0 + 1100);
     for (let dt = 0; dt <= 2600; dt += 100) {
       const p = clock2.positionMs(t0 + 1100 + dt);
       assert.ok(p >= prev - 1, `tidak monoton di +${dt}: ${prev} -> ${p}`);
       prev = p;
     }
     assert.ok(Math.abs(clock2.positionMs(t0 + 1100 + 2600) - 32700) < 100,
-      `konvergen ${clock2.positionMs(t0 + 3700)}`);
+      `lanjut 1.00x sesudah snap ${clock2.positionMs(t0 + 3700)}`);
     // Snapshot basi lagu yang sama tidak menimpa epoch terkunci.
     const ev3 = clock2.ingest({ ...staleSnap, receivedAtMs: t0 + 4000 }, t0 + 4000);
     assert.equal(ev3.stale, true);
@@ -1149,7 +1157,7 @@ await (async () => {
     }, t0 + 4100);
     assert.equal(clock2.positionMs(t0 + 4100), 33100);
     assert.equal(clock2.positionMs(t0 + 9000), 33100);
-    passed++; console.log('ok - snapshot basi: countdown bergerak, koreksi halus, pause berhenti');
+    passed++; console.log('ok - snapshot basi: countdown bergerak, snap ke posisi asli, pause berhenti');
   }
 
   // 15) Iklan/non-musik tidak menghapus lirik/screen; lagu berikutnya
