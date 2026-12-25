@@ -12,7 +12,10 @@ import {
   isDegenerateWordLine, sanitizeWordLines, WORD_HOLD_MARGIN_MS,
   wordHoldMarginMs, tempoSlowness,
 } from '../assets/js/lyrics.js';
-import { SCENE_NAMES, PALETTES, paletteFor, contrastInk } from '../assets/js/scenes.js';
+import {
+  SCENE_NAMES, PALETTES, paletteFor, contrastInk,
+  countdownSeconds, countdownBoundaryMs,
+} from '../assets/js/scenes.js';
 import {
   TrackController, createPoller, isTrackEnded, createWorkerTimers,
   pollIntervalFor, shouldShowSplash, SPLASH_MS,
@@ -1032,9 +1035,10 @@ await (async () => {
   }
 
   // 14) Snapshot basi (No Surprises: PLAYING progress 0, timestamp
-  //     234 dtk tua) tidak mengunci epoch salah; snapshot segar
-  //     berikutnya mengunci epoch sebenarnya. Snapshot beku normal
-  //     bukan basi.
+  //     234 dtk tua) tidak mengunci epoch salah DAN tidak membekukan
+  //     posisi: anchor provisional lokal mengekstrapolasi countdown,
+  //     snapshot segar mengoreksi halus tanpa lompat kasar. Snapshot
+  //     beku normal bukan basi.
   {
     const t0 = 1_800_000_000_000;
     const staleSnap = {
@@ -1045,26 +1049,81 @@ await (async () => {
     assert.equal(isStaleSnapshot(staleSnap), true);
     assert.equal(isStaleSnapshot({ ...staleSnap, progressMs: 60000, timestampMs: t0 - 75000 }), false);
     assert.equal(isStaleSnapshot({ ...staleSnap, isPlaying: false }), false);
+    // Regresi Chamber Of Reflection (2026-12-25): PLAYING progress 0,
+    // timestamp ~150 dtk tua, durasi 231 dtk. Itu epoch VALID (lagu
+    // mulai 150 dtk lalu), bukan basi — aturan lama progress0+umur
+    // membuat liriknya delay sebesar umur snapshot.
+    const chamberSnap = {
+      uri: 'spotify:track:chamber-of-reflection', progressMs: 0,
+      timestampMs: t0 - 150000, receivedAtMs: t0, isPlaying: true,
+      durationMs: 231000,
+    };
+    assert.equal(isStaleSnapshot(chamberSnap), false);
+    const chamberClock = new SyncClock();
+    const chamberEv = chamberClock.ingest(chamberSnap, t0);
+    assert.equal(chamberEv.stale, false);
+    assert.equal(chamberClock.stale, false);
+    assert.equal(chamberClock.provisional, false);
+    // Posisi diekstrapolasi dari epoch: ~150 dtk, bukan 0.
+    assert.equal(chamberClock.positionMs(t0), 150000);
+    assert.equal(chamberClock.positionMs(t0 + 1000), 151000);
+    // Countdown ke baris di 160 dtk bergerak 10 -> 9 -> 8.
+    assert.equal(countdownSeconds(160000, chamberClock.positionMs(t0)), 10);
+    assert.equal(countdownSeconds(160000, chamberClock.positionMs(t0 + 1000)), 9);
+    assert.equal(countdownSeconds(160000, chamberClock.positionMs(t0 + 2000)), 8);
+    // Timestamp jauh di masa depan tetap mustahil/basi.
+    assert.equal(isStaleSnapshot({ ...chamberSnap, timestampMs: t0 + 60000 }), true);
+    assert.equal(isStaleSnapshot({ ...chamberSnap, timestampMs: t0 + 5000 }), false);
     const clock = new SyncClock();
     const ev = clock.ingest(staleSnap, t0);
     assert.equal(ev.trackChanged, true);
     assert.equal(ev.stale, true);
     assert.equal(clock.stale, true);
-    assert.equal(clock.positionMs(t0), 0); // ditahan, bukan melompat ke akhir
-    assert.equal(clock.positionMs(t0 + 60000), 0);
-    // Snapshot segar: lagu sebenarnya di 30 dtk, epoch terkunci benar.
-    const ev2 = clock.ingest({
+    assert.equal(clock.provisional, true);
+    // Countdown intro bergerak tiap detik walau snapshot basi:
+    // baris pertama di 10 dtk -> 10, 9, 8 (bukan membeku di 10).
+    const firstStart = 10000;
+    assert.equal(countdownSeconds(firstStart, clock.positionMs(t0)), 10);
+    assert.equal(countdownSeconds(firstStart, clock.positionMs(t0 + 1000)), 9);
+    assert.equal(countdownSeconds(firstStart, clock.positionMs(t0 + 2000)), 8);
+    assert.equal(clock.positionMs(t0 + 60000), 60000); // ekstrapolasi lokal
+    // Snapshot basi berulang lagu sama tidak meng-anchor ulang.
+    clock.ingest({ ...staleSnap, receivedAtMs: t0 + 3000 }, t0 + 3000);
+    assert.equal(clock.positionMs(t0 + 3000), 3000);
+    // Snapshot segar: lagu sebenarnya di 30 dtk. Koreksi kontinu:
+    // posisi tepat sebelum & sesudah ingest sama (tanpa lompat kasar),
+    // konvergen ke posisi sebenarnya dalam <=2,5 dtk, monoton maju.
+    const clock2 = new SyncClock();
+    clock2.ingest(staleSnap, t0);
+    const before = clock2.positionMs(t0 + 1100);
+    const ev2 = clock2.ingest({
       ...staleSnap, progressMs: 30000, timestampMs: t0 + 1000, receivedAtMs: t0 + 1100,
     }, t0 + 1100);
     assert.equal(ev2.stale, false);
-    assert.equal(clock.stale, false);
-    assert.ok(Math.abs(clock.positionMs(t0 + 1100) - 30100) < 50,
-      `posisi segar ${clock.positionMs(t0 + 1100)}`);
+    assert.equal(clock2.stale, false);
+    assert.equal(clock2.provisional, false);
+    assert.ok(Math.abs(clock2.positionMs(t0 + 1100) - before) < 50,
+      `lompat kasar ${before} -> ${clock2.positionMs(t0 + 1100)}`);
+    let prev = before;
+    for (let dt = 0; dt <= 2600; dt += 100) {
+      const p = clock2.positionMs(t0 + 1100 + dt);
+      assert.ok(p >= prev - 1, `tidak monoton di +${dt}: ${prev} -> ${p}`);
+      prev = p;
+    }
+    assert.ok(Math.abs(clock2.positionMs(t0 + 1100 + 2600) - 32700) < 100,
+      `konvergen ${clock2.positionMs(t0 + 3700)}`);
     // Snapshot basi lagu yang sama tidak menimpa epoch terkunci.
-    const ev3 = clock.ingest({ ...staleSnap, receivedAtMs: t0 + 2000 }, t0 + 2000);
+    const ev3 = clock2.ingest({ ...staleSnap, receivedAtMs: t0 + 4000 }, t0 + 4000);
     assert.equal(ev3.stale, true);
-    assert.ok(Math.abs(clock.positionMs(t0 + 2100) - 31100) < 50);
-    passed++; console.log('ok - snapshot basi ditandai, epoch tidak salah kunci');
+    assert.ok(Math.abs(clock2.positionMs(t0 + 4100) - 33100) < 100);
+    // Pause menghentikan countdown.
+    clock2.ingest({
+      ...staleSnap, progressMs: 33100, timestampMs: t0 + 4100,
+      receivedAtMs: t0 + 4100, isPlaying: false,
+    }, t0 + 4100);
+    assert.equal(clock2.positionMs(t0 + 4100), 33100);
+    assert.equal(clock2.positionMs(t0 + 9000), 33100);
+    passed++; console.log('ok - snapshot basi: countdown bergerak, koreksi halus, pause berhenti');
   }
 
   // 15) Iklan/non-musik tidak menghapus lirik/screen; lagu berikutnya
@@ -1093,7 +1152,44 @@ await (async () => {
     assert.equal(shouldShowSplash({ nowMs: 10500, splashUntilMs: until, positionMs: 6900, firstLineStartMs: 7000 }), false);
     assert.equal(shouldShowSplash({ nowMs: until, splashUntilMs: until, positionMs: 0, firstLineStartMs: 7000 }), false);
     assert.equal(shouldShowSplash({ nowMs: 10500, splashUntilMs: until, positionMs: 3000, firstLineStartMs: undefined }), true);
-    passed++; console.log('ok - splash 1,2 dtk, dilewati bila lirik sudah mulai');
+    // Splash tidak menahan countdown: lirik siap + baris pertama
+    // masih >2 dtk lagi -> splash lepas, countdown tampil.
+    assert.equal(shouldShowSplash({
+      nowMs: 10500, splashUntilMs: until, positionMs: 0,
+      firstLineStartMs: 10000, lyricsReady: true,
+    }), false);
+    assert.equal(shouldShowSplash({
+      nowMs: 10500, splashUntilMs: until, positionMs: 0,
+      firstLineStartMs: 10000, lyricsReady: false,
+    }), true);
+    // Batas cache countdown jatuh di pergantian detik berikutnya.
+    assert.equal(countdownBoundaryMs(10000, 0), 1000);
+    assert.equal(countdownBoundaryMs(10000, 1500), 2000);
+    assert.equal(countdownSeconds(10000, 9500), 1);
+    passed++; console.log('ok - splash 1,2 dtk, tidak menahan countdown/lirik');
+  }
+
+  // 17) Lirik lagu baru tampil segera saat fetch selesai, tanpa
+  //     menunggu poll berikutnya; latensi ganti-lagu->siap terukur.
+  {
+    let fakeNow = 100000;
+    let readyAt = null;
+    let resolveFetch;
+    const ctrl = new TrackController({
+      fetchLyricsFn: () => new Promise(r => { resolveFetch = r; }),
+      nowFn: () => fakeNow,
+      onLyricsReady: () => { readyAt = fakeNow; },
+    });
+    ctrl.handleSnapshot({ ...dindaPaused, isPlaying: true, progressMs: 0 });
+    assert.equal(ctrl.lyricsStatus, 'loading');
+    fakeNow += 300; // fetch 300 ms
+    resolveFetch(lyricFor('Apa kabar Dinda'));
+    await tick(); await tick();
+    assert.equal(ctrl.lyricsStatus, 'ready');
+    assert.equal(readyAt, 100300); // callback sinkron saat lirik tiba
+    assert.equal(ctrl.lastLyricsLatencyMs, 300);
+    assert.equal(ctrl.currentLines[0].text, 'Apa kabar Dinda');
+    passed++; console.log('ok - lirik tampil segera saat tiba, latensi 300 ms terukur');
   }
 })().then(() => {
   console.log(`\n${passed} uji lulus.`);
