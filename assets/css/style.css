@@ -93,10 +93,16 @@ body {
   width: var(--wp, 0%);
   background: var(--word-accent, var(--accent));
 }
-/* Huruf terakhir kata ditahan memanjang mengikuti durasi tahan. */
+/* Huruf terakhir kata ditahan memanjang LEMBUT mengikuti durasi
+   tahan (batas keras di heldStretch, scenes.js — jangan memaksakan
+   "tellllll"). Rasa ditahan dibaca dari glow halus + fill underline
+   (--wp) yang mengikuti durasi sebenarnya, bukan regangan ekstrem. */
 .held-tail {
   display: inline-block;
   transform-origin: left center;
+}
+.word.active.held, .tunggal-word.held .tunggal-inner {
+  text-shadow: 0 0 0.28em var(--word-accent, var(--accent));
 }
 .context-line {
   font-size: clamp(14px, 3.2vmin, 30px);
