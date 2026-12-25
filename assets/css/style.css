@@ -427,6 +427,67 @@ body {
   padding: 1.6vmin 3vmin;
 }
 
+/* Screen penutup lagu habis: judul/artis raksasa, stempel SELESAI,
+   equalizer mereda turun. Konsisten brutalism scene lain. */
+.scene-ended { overflow: hidden; }
+.ended-wall {
+  position: absolute;
+  inset: -4vh -2vw;
+  font-size: 8.5vmin;
+  font-weight: 900;
+  line-height: 1.05;
+  text-transform: uppercase;
+  text-align: left;
+  color: var(--soft);
+  opacity: 0.4;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ended-tag { position: relative; }
+.ended-title {
+  position: relative;
+  margin-top: 4vh;
+  font-weight: 900;
+  line-height: 0.98;
+  text-transform: uppercase;
+  max-width: 92vw;
+  overflow-wrap: break-word;
+  text-shadow: 0.045em 0.045em 0 var(--alt);
+  animation: word-in 0.45s ease both;
+}
+.ended-artist { position: relative; }
+.ended-stamp {
+  position: relative;
+  margin-top: 4.5vh;
+  font-size: clamp(28px, 8vmin, 84px);
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: var(--accent);
+  color: var(--accent-ink);
+  border: 0.6vmin solid var(--ink);
+  box-shadow: 1.2vmin 1.2vmin 0 var(--alt);
+  padding: 1.8vmin 5vmin;
+  transform: rotate(-2deg);
+  animation: ended-stamp 0.45s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+@keyframes ended-stamp {
+  from { opacity: 0; transform: rotate(-2deg) translateY(2.5vmin) scale(0.92); }
+  to { opacity: 1; transform: rotate(-2deg); }
+}
+.ended-bars {
+  position: relative;
+  margin-top: 5vh;
+  height: 12vh;
+}
+.ended-bars .eq-bar {
+  animation: ended-settle 1.6s ease both;
+}
+@keyframes ended-settle {
+  from { transform: scaleY(1); }
+  to { transform: scaleY(0.14); }
+}
+
 /* Pesan keadaan / preview: blok terbaca, bukan redup */
 .message-text {
   font-size: clamp(18px, 4.4vmin, 44px);
