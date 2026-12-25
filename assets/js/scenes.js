@@ -416,6 +416,31 @@ export function renderEnded(container, ctx = {}) {
   return () => {};
 }
 
+// Splash transisi pergantian lagu: judul + artis lagu baru raksasa,
+// stempel ×, masuk menyilang halus. Tampil ~1,2 dtk (app yang mengatur
+// durasi dan melewatinya bila baris pertama sudah mulai), termasuk
+// sesudah screen lagu habis. Reduced-motion mematikan animasinya.
+// ctx: { trackName, artist, seed }
+export function renderSplash(container, ctx = {}) {
+  const palette = paletteFor(2, ctx.seed || 0);
+  const root = el('div', 'scene scene-splash');
+  applyPalette(root, palette);
+  const wall = el('div', 'ended-wall splash-wall', 'YA×S • '.repeat(20));
+  wall.setAttribute('aria-hidden', 'true');
+  root.appendChild(wall);
+  root.appendChild(el('div', 'interlude-tag splash-tag', '♪ sekarang memutar'));
+  if (ctx.trackName) {
+    const title = el('div', 'splash-title', ctx.trackName);
+    const words = ctx.trackName.split(/\s+/).map(text => ({ text }));
+    title.style.fontSize = fitVmin(words, 13) + 'vmin';
+    root.appendChild(title);
+  }
+  if (ctx.artist) root.appendChild(el('div', 'interlude-artist splash-artist', ctx.artist));
+  root.appendChild(el('div', 'splash-stamp', '×'));
+  mountScene(container, root);
+  return () => {};
+}
+
 // Teks keadaan (memuat / tidak ada lirik / preview baris berikutnya):
 // blok brutalist terbaca, bukan teks redup.
 export function renderMessage(container, text, className = '', ctx = {}) {

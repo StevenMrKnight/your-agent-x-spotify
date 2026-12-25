@@ -638,19 +638,36 @@ export function isLongVowelWord(token) {
   return /(oo|ee|ea|ou|ow|ay|ey|oy|ie|ue|oe|igh|augh|eigh|aa|ii|uu)$/.test(w);
 }
 
-// Distribusikan kata dalam durasi nyanyi: awal frasa bergerak cepat (attack),
-// napas kecil setelah koma, kata akhir frasa dan kata bervokal panjang
-// ditahan lebih lama, kata terakhir baris paling lama.
-export function distributeWords(text, sungDurMs) {
+// Faktor kelambatan tempo lagu 0..1 dari laju nyanyi median lagu itu
+// sendiri (ms per suku kata): 220 = sangat cepat, 650 = sangat lambat.
+export function tempoSlowness(msPerSyllable) {
+  if (!Number.isFinite(msPerSyllable)) return 0.5;
+  return Math.max(0, Math.min(1, (msPerSyllable - 220) / (650 - 220)));
+}
+
+// Distribusikan kata dalam durasi nyanyi, adaptif tempo lagu:
+// - Lagu lambat: awal frasa bergerak cepat (attack), kata akhir frasa /
+//   vokal panjang / kata terakhir ditahan lama — highlight tidak ngebut
+//   meninggalkan penyanyi yang masih menahan kata.
+// - Lagu cepat: bobot lebih rata — attack tidak terlalu curam dan kata
+//   terakhir tidak ditahan berlebihan, jadi highlight tidak balapan di
+//   awal baris lalu membeku tertinggal di akhir.
+// opts.msPerSyllable = laju median lagu (dari prepareLines).
+export function distributeWords(text, sungDurMs, opts = {}) {
   const tokens = String(text).split(/\s+/).filter(Boolean);
   if (!tokens.length) return [];
+  const slow = tempoSlowness(opts.msPerSyllable);
+  const attack = 0.85 - 0.25 * slow;       // cepat 0.85, lambat 0.60
+  const longVowel = 1.25 + 0.55 * slow;    // cepat 1.25, lambat 1.80
+  const phraseEnd = 1.35 + 0.65 * slow;    // cepat 1.35, lambat 2.00
+  const lastWord = 1.7 + 0.9 * slow;       // cepat 1.70, lambat 2.60
   const weights = tokens.map((tok, i) => {
     let w = countSyllables(tok);
     const prev = tokens[i - 1] || '';
-    if (i === 0 || /[,;:!?…—-]$/.test(prev)) w *= 0.7; // attack awal frasa
-    if (isLongVowelWord(tok)) w *= 1.6; // vokal panjang ditahan
-    if (/[,;:!?…]$/.test(tok) && i < tokens.length - 1) w = w * 1.8 + 0.6; // akhir frasa
-    if (i === tokens.length - 1) w *= 2.4; // kata terakhir ditahan
+    if (i === 0 || /[,;:!?…—-]$/.test(prev)) w *= attack; // attack awal frasa
+    if (isLongVowelWord(tok)) w *= longVowel; // vokal panjang ditahan
+    if (/[,;:!?…]$/.test(tok) && i < tokens.length - 1) w = w * phraseEnd + 0.6 * slow; // akhir frasa
+    if (i === tokens.length - 1) w *= lastWord; // kata terakhir ditahan
     return w;
   });
   const total = weights.reduce((a, b) => a + b, 0);
@@ -665,8 +682,10 @@ export function distributeWords(text, sungDurMs) {
 
 // Siapkan baris final: sungEndMs + timing kata absolut.
 // - Word-sync: pakai timestamp kata asli.
-// - Fallback jeda <=8 dtk: nyanyi mengisi ~88% jeda (lagu lambat tidak
-//   selesai highlight jauh sebelum penyanyinya).
+// - Fallback jeda <=8 dtk: nyanyi mengisi 84-92% jeda mengikuti tempo
+//   lagu (lambat mengisi lebih penuh supaya highlight tidak selesai jauh
+//   sebelum penyanyinya; cepat menyisakan napas supaya tidak tertinggal
+//   mengejar baris berikutnya).
 // - Jeda instrumental panjang: durasi dari laju nyanyi lagu itu sendiri.
 export function prepareLines(rawLines) {
   // Pertahanan kedua: baris word-sync degenerat yang lolos dari
@@ -687,6 +706,7 @@ export function prepareLines(rawLines) {
     }
   });
   const rate = Math.max(220, Math.min(650, rates.length ? median(rates) : 380));
+  const slow = tempoSlowness(rate);
 
   return lines.map((l, i) => {
     const nextStart = lines[i + 1] ? lines[i + 1].startMs : null;
@@ -705,7 +725,7 @@ export function prepareLines(rawLines) {
         // timestamp katanya dibuang): distribusikan kata mengikuti
         // start..end itu, bukan tebakan jeda.
         sungDur = Math.min(l.endMs - l.startMs, nextStart !== null ? gap : Infinity);
-      } else if (gap <= 8000) sungDur = gap * 0.88;
+      } else if (gap <= 8000) sungDur = gap * (0.84 + 0.08 * slow);
       else {
         const syl = l.text.split(/\s+/).reduce((a, w) => a + countSyllables(w), 0);
         sungDur = Math.min(gap, syl * rate);
@@ -713,18 +733,23 @@ export function prepareLines(rawLines) {
       // Baris kosong di LRC = penanda akhir vokal yang sebenarnya.
       const marker = endMarkers.find(m => m > l.startMs && (nextStart === null || m < nextStart));
       if (marker) sungDur = Math.min(sungDur, marker - l.startMs);
+      sungDur = Math.round(sungDur);
       sungEndMs = l.startMs + sungDur;
       // Estimasi fallback cenderung memajukan kata berikutnya sebelum
       // vokal benar-benar pindah (kata ditahan terpotong). Start kata
       // selain kata pertama digeser mundur tipis di dalam rentang
       // nyanyi yang sama: kata yang ditahan dapat waktu ekstra,
       // transisi tidak pernah lebih awal dari estimasi frasanya.
-      const rawWords = distributeWords(l.text, sungDur);
+      // Gesernya diskalakan tempo: lagu cepat geser kecil (30 ms maks)
+      // supaya highlight tidak tertinggal, lagu lambat sampai 90 ms.
+      const rawWords = distributeWords(l.text, sungDur, { msPerSyllable: rate });
+      const maxShift = 30 + 60 * slow;
+      const shiftFrac = 0.15 + 0.10 * slow;
       words = rawWords.map((w, wi) => {
         if (wi === 0) return { text: w.text, startMs: l.startMs + w.startOffsetMs };
         const nextOffset = wi + 1 < rawWords.length
           ? rawWords[wi + 1].startOffsetMs : sungDur;
-        const shift = Math.min(90, Math.max(0, (nextOffset - w.startOffsetMs) * 0.25));
+        const shift = Math.min(maxShift, Math.max(0, (nextOffset - w.startOffsetMs) * shiftFrac));
         return { text: w.text, startMs: l.startMs + w.startOffsetMs + shift };
       });
     }
@@ -777,22 +802,34 @@ export const HELD_WORD_MS = 600;
 // bukan steps kasar): kata lama memudar keluar, kata baru masuk easing.
 export const WORD_CROSSFADE_MS = 240;
 // Margin tahan transisi kata: highlight pindah ke kata berikutnya pada
-// start-nya + margin ini, bukan tepat di start. Timestamp kata dan jam
-// lagu punya ketidakpastian puluhan ms; tanpa margin, ketidakpastian
-// yang mengarah maju membuat highlight loncat dari kata yang masih
-// ditahan ("youuu" -> "too") sebelum suaranya pindah. 70 ms cukup
-// menutup ketidakpastian itu tanpa terasa telat (crossfade 240 ms
-// dimulai sesudahnya). Kata pertama baris tidak kena margin.
+// start-nya + margin, bukan tepat di start. Timestamp kata dan jam lagu
+// punya ketidakpastian puluhan ms; tanpa margin, ketidakpastian yang
+// mengarah maju membuat highlight loncat dari kata yang masih ditahan
+// ("youuu" -> "too") sebelum suaranya pindah. Margin DISKALAKAN durasi
+// kata berikutnya: min(70 ms, 25% durasinya). Di lagu tempo cepat kata
+// pendek (100-200 ms) margin tetap 70 ms memakan sepertiga kata dan
+// terasa delay tertinggal; di kata panjang/lambat margin penuh 70 ms
+// menutup ketidakpastian tanpa terasa telat. Kata pertama baris tidak
+// kena margin.
 export const WORD_HOLD_MARGIN_MS = 70;
+export function wordHoldMarginMs(word) {
+  if (!word) return WORD_HOLD_MARGIN_MS;
+  const dur = Number.isFinite(word.durationMs)
+    ? word.durationMs
+    : (Number.isFinite(word.endMs) ? word.endMs - word.startMs : NaN);
+  if (!Number.isFinite(dur) || dur <= 0) return 0;
+  return Math.min(WORD_HOLD_MARGIN_MS, dur * 0.25);
+}
 
-// Kata aktif pindah tepat pada start kata berikutnya — tidak antisipatif,
-// tidak ada lead yang memajukannya. Selama vokal masih menahan kata ini,
-// indeks tetap di sini.
+// Kata aktif pindah pada start kata berikutnya + margin diskalakan —
+// tidak antisipatif, tidak ada lead yang memajukannya. Selama vokal
+// masih menahan kata ini, indeks tetap di sini.
 export function activeWordIndex(line, posMs) {
   if (!line || !line.words) return -1;
   let idx = -1;
   for (let i = 0; i < line.words.length; i++) {
-    const effectiveStart = line.words[i].startMs + (i > 0 ? WORD_HOLD_MARGIN_MS : 0);
+    const effectiveStart = line.words[i].startMs +
+      (i > 0 ? wordHoldMarginMs(line.words[i]) : 0);
     if (posMs >= effectiveStart) idx = i;
     else break;
   }
@@ -810,6 +847,11 @@ export function wordState(line, posMs) {
     : (line.words[index + 1] ? line.words[index + 1].startMs
       : Math.max(line.sungEndMs ?? word.startMs, word.startMs));
   const durationMs = Math.max(1, endMs - word.startMs);
+  // Waktu pindah sebenarnya = start kata berikutnya + margin diskalakan;
+  // cache render memakai endMs ini supaya tidak menghitung ulang tiap
+  // frame selama margin, dan isian tidak selesai sebelum pindah.
+  const nextWord = line.words[index + 1] || null;
+  const switchMs = nextWord ? nextWord.startMs + wordHoldMarginMs(nextWord) : endMs;
   const raw = (posMs - word.startMs) / durationMs;
   // Isian bergerak sepanjang durasi tahan; dibatasi <100% sampai kata
   // berikutnya benar-benar mulai, supaya tidak terasa "sudah selesai"
@@ -826,6 +868,6 @@ export function wordState(line, posMs) {
     held: word.held !== undefined ? word.held : durationMs > HELD_WORD_MS,
     durationMs,
     startMs: word.startMs,
-    endMs,
+    endMs: switchMs,
   };
 }

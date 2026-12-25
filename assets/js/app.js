@@ -4,9 +4,13 @@
 
 import { SyncClock, CalibrationStore, ClockOffsetEstimator } from './sync.js';
 import { lineState } from './lyrics.js';
-import { TrackController, createPoller } from './track-controller.js';
 import {
-  SCENE_NAMES, renderScene, renderInterlude, renderEnded, renderMessage, paletteFor,
+  TrackController, createPoller, createWorkerTimers, pollIntervalFor,
+  SPLASH_MS, shouldShowSplash,
+} from './track-controller.js';
+import {
+  SCENE_NAMES, renderScene, renderInterlude, renderEnded, renderSplash,
+  renderMessage, paletteFor,
 } from './scenes.js';
 import {
   beginLogin, handleCallback, isConnected, currentlyPlaying, setPlaying,
@@ -17,7 +21,9 @@ import {
 // tidak boleh muncul sebelum penyanyi benar-benar menyanyikannya — kalau
 // vokal masih menahan "you", highlight menetap di "you", bukan loncat
 // duluan ke "too".
-const POLL_MS = 1000;
+// Poll adaptif (lihat pollIntervalFor): 500 ms saat playing, 350 ms
+// menjelang habis/basi/iklan, 1000 ms saat pause — pergantian lagu
+// terdeteksi tanpa harus membuka/mengaktifkan Spotify dulu.
 
 const stage = document.getElementById('stage');
 const setupEl = document.getElementById('setup');
@@ -33,11 +39,19 @@ const calibration = new CalibrationStore(localStorage);
 // Identitas lagu, cache, anti-race fetch, dan retry dipegang controller:
 // ganti URI (termasuk saat pause, termasuk sesudah snapshot kosong)
 // selalu mengganti lirik; fetch lambat lagu lama tidak menimpa lagu baru.
+let splashUri = null;
+let splashUntilMs = 0;
+let nonMusic = false;
 const controller = new TrackController({
-  onTrackChanged: () => {
+  onTrackChanged: (snap) => {
     sceneSeed = Math.floor(Math.random() * SCENE_NAMES.length);
     renderedKey = '';
     cachedLineState = null;
+    // Transisi pergantian lagu: splash judul+artis ~1,2 dtk (termasuk
+    // dari screen lagu habis), dilewati render bila baris pertama
+    // sudah mulai supaya tidak menunda lirik.
+    splashUri = snap && snap.uri;
+    splashUntilMs = performance.now() + SPLASH_MS;
   },
 });
 
@@ -130,6 +144,14 @@ async function poll() {
     return;
   }
   optimisticPlaying = null;
+  if (snap && snap.nonMusic) {
+    // Iklan/episode: jangan hapus lirik/screen yang tampil, jangan
+    // kunci epoch iklan. Poll lebih rapat (pollIntervalFor) sampai
+    // lagu berikutnya mulai, lalu URI baru menggantikannya.
+    nonMusic = true;
+    return;
+  }
+  nonMusic = false;
   if (!snap) {
     // Snapshot kosong di antara lagu: reset identitas penuh (controller
     // + clock) supaya lagu berikutnya selalu memuat liriknya sendiri.
@@ -148,11 +170,16 @@ async function poll() {
     });
     clock.setClockOffset(clockOffset.offsetMs);
   }
-  clock.ingest(snap);
+  const ev = clock.ingest(snap);
   // Pergantian lagu ditentukan URI snapshot vs URI yang tampil —
   // termasuk pergantian saat pause. Lirik lama hilang seketika.
   controller.handleSnapshot(snap);
   refreshPlayIcon();
+  if (ev.stale) {
+    // Snapshot basi (Spotify belum aktif): verifikasi ulang cepat,
+    // jangan menunggu interval berikutnya apalagi membuka Spotify.
+    setTimeout(() => poller.triggerNow(), 250);
+  }
 }
 
 // Keadaan baris di-cache sampai batas fase berikutnya: render tiap
@@ -211,6 +238,37 @@ function render() {
       });
     }
     return;
+  }
+  // Splash transisi lagu baru: tampil selama lirik dimuat/intro, tapi
+  // langsung lepas bila baris pertama sudah mulai (atau posisi sudah
+  // jauh di tengah lagu) supaya tidak menunda lirik.
+  if (currentTrack && splashUri === currentTrack.uri) {
+    const posNow = clock.positionMs(nowMs);
+    const firstStart = currentLines && currentLines[0]
+      ? currentLines[0].startMs : undefined;
+    const show = posNow < 12000 && shouldShowSplash({
+      nowMs: performance.now(),
+      splashUntilMs,
+      positionMs: posNow + calibrationOffset(currentTrack.uri),
+      firstLineStartMs: firstStart,
+    });
+    if (show) {
+      const key = 'splash:' + currentTrack.uri;
+      if (renderedKey !== key) {
+        renderedKey = key;
+        const palette = paletteFor(2, sceneSeed);
+        document.documentElement.style.setProperty('--accent', palette.accent);
+        document.documentElement.style.setProperty('--accent-ink', palette.accentInk);
+        updateScene = renderSplash(stage, {
+          trackName: currentTrack.name,
+          artist: currentTrack.artist,
+          seed: sceneSeed,
+        });
+      }
+      return;
+    }
+    splashUri = null; // splash selesai/dilewati: masuk lirik/intro
+    if (renderedKey === 'splash:' + currentTrack.uri) renderedKey = '';
   }
   if (!currentTrack) {
     if (renderedKey !== 'no-track') {
@@ -339,7 +397,15 @@ async function boot() {
 // Tab di background di-throttle browser (interval bisa jadi 1x/menit):
 // begitu tab terlihat/fokus/online lagi, poll sekarang juga supaya
 // pergantian lagu yang terjadi selama tab tersembunyi langsung tampil.
-const poller = createPoller(poll, POLL_MS);
+// Timer worker supaya polling tidak di-throttle saat tab background:
+// lirik lagu baru terdeteksi dan siap walau tab tidak terlihat.
+const poller = createPoller(poll, () => pollIntervalFor({
+  playing: clock.playing,
+  stale: clock.stale,
+  nonMusic,
+  remainingMs: clock.durationMs > 0
+    ? clock.durationMs - clock.positionMs(Date.now()) : undefined,
+}), createWorkerTimers());
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) poller.triggerNow();
 });

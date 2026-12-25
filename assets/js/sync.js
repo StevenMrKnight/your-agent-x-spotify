@@ -24,6 +24,26 @@
 // mundur) dan tidak pernah membengkok jauh dari 1.00x. Seek besar tetap
 // butuh dua poll sepakat; poll outlier tunggal tetap dibuang.
 
+// Snapshot playing yang timestamp-nya sangat tua DAN tidak konsisten
+// (progress 0, atau progress+umur melewati durasi) adalah snapshot basi:
+// Spotify belum mengaktifkan device-nya (laporan 2026-12-25: No
+// Surprises PLAYING progress 0, timestamp ~234 dtk tua). Epoch dari
+// snapshot seperti itu salah kunci — posisi melompat ke akhir lagu /
+// screen lagu habis palsu — jadi ditandai basi, posisi ditahan di
+// progressMs, dan pemanggil memverifikasi ulang cepat. Snapshot beku
+// normal (progress di tengah, timestamp menua) BUKAN basi: ekstrapolasi
+// epoch-nya memang benar.
+export const STALE_SNAPSHOT_AGE_MS = 20000;
+export function isStaleSnapshot(snap, clockOffsetMs = 0) {
+  if (!snap || !snap.isPlaying) return false;
+  if (!Number.isFinite(snap.timestampMs) || !Number.isFinite(snap.receivedAtMs)) return false;
+  const ageMs = (snap.receivedAtMs + clockOffsetMs) - snap.timestampMs;
+  if (ageMs <= STALE_SNAPSHOT_AGE_MS) return false;
+  const progress = snap.progressMs || 0;
+  if (progress === 0) return true;
+  return snap.durationMs > 0 && progress + ageMs > snap.durationMs + 5000;
+}
+
 export const SEEK_TOLERANCE_MS = 400;
 // Drift di atas ini dianggap seek/outlier, bukan koreksi halus.
 export const DRIFT_CORRECT_MAX_MS = 1500;
@@ -84,6 +104,7 @@ export class SyncClock {
     this.pendingSeekEpochMs = null;
     this.clockOffsetMs = 0; // server - client, dari ClockOffsetEstimator
     this.correction = null; // { fromEpochMs, toEpochMs, startMs, durationMs }
+    this.stale = false; // snapshot terakhir basi: epoch belum terkunci
   }
 
   // Tidak ada lagu: identitas direset supaya snapshot berikutnya selalu
@@ -95,6 +116,7 @@ export class SyncClock {
     this.pausedPosMs = 0;
     this.pendingSeekEpochMs = null;
     this.correction = null;
+    this.stale = false;
   }
 
   setClockOffset(offsetMs) {
@@ -138,24 +160,41 @@ export class SyncClock {
   // receivedAtMs dalam waktu client (untuk memulai koreksi drift).
   // Mengembalikan event: { trackChanged, seeked, paused, resumed }
   ingest(snap, nowMs) {
-    const ev = { trackChanged: false, seeked: false, paused: false, resumed: false };
+    const ev = { trackChanged: false, seeked: false, paused: false, resumed: false, stale: false };
     if (!snap || !snap.uri) return ev;
     const now = Number.isFinite(nowMs) ? nowMs
       : Number.isFinite(snap.receivedAtMs) ? snap.receivedAtMs
       : Date.now();
     this.durationMs = snap.durationMs || this.durationMs;
     const impliedEpoch = snap.timestampMs - snap.progressMs;
+    const stale = isStaleSnapshot(snap, this.clockOffsetMs);
+    ev.stale = stale;
 
     if (snap.uri !== this.uri) {
       this.uri = snap.uri;
       this.pendingSeekEpochMs = null;
       this.correction = null;
       this.playing = !!snap.isPlaying;
-      if (this.playing) this.epochMs = impliedEpoch;
-      else this.pausedPosMs = snap.progressMs;
+      this.stale = stale;
+      if (this.playing && !stale) this.epochMs = impliedEpoch;
+      else {
+        // Basi: jangan kunci epoch salah. Posisi ditahan di progressMs
+        // sampai snapshot segar berikutnya mengunci epoch sebenarnya;
+        // identitas lagu tetap berganti supaya lirik/splash jalan.
+        this.epochMs = null;
+        this.pausedPosMs = snap.progressMs;
+      }
       ev.trackChanged = true;
       return ev;
     }
+
+    if (stale) {
+      // Lagu sama, snapshot basi: epoch yang sudah terkunci jangan
+      // ditimpa data tua. Pemanggil verifikasi ulang cepat.
+      this.stale = true;
+      return ev;
+    }
+    this.stale = false;
 
     if (!snap.isPlaying) {
       if (this.playing) ev.paused = true;
@@ -166,7 +205,7 @@ export class SyncClock {
       return ev;
     }
 
-    if (!this.playing) {
+    if (!this.playing || this.epochMs === null) {
       // Resume: epoch baru dari snapshot, jangan melompat sejauh lama pause.
       this.playing = true;
       this.epochMs = impliedEpoch;

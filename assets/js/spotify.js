@@ -168,7 +168,24 @@ export async function currentlyPlaying() {
   if (res.status === 204) return null;
   if (!res.ok) throw new Error('Spotify currently-playing gagal (' + res.status + ').');
   const data = await res.json();
-  if (!data || !data.item) return null;
+  if (!data) return null;
+  // Iklan / episode / item non-musik: tandai, jangan perlakukan sebagai
+  // lagu — lirik lagu sebelumnya/berikutnya tidak boleh terhapus atau
+  // tertimpa iklan. Pemanggil poll lebih rapat sampai lagu mulai.
+  const playingType = data.currently_playing_type || (data.item && data.item.type) || 'track';
+  if (!data.item || playingType !== 'track') {
+    return {
+      uri: null,
+      isAd: playingType === 'ad',
+      nonMusic: true,
+      playingType,
+      isPlaying: !!data.is_playing,
+      progressMs: data.progress_ms ?? 0,
+      timestampMs: data.timestamp ?? Date.now(),
+      sentAtMs: meta.sentMs,
+      receivedAtMs: meta.receivedMs,
+    };
+  }
   return {
     uri: data.item.uri,
     name: data.item.name,

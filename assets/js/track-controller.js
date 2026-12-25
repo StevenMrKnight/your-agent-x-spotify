@@ -42,9 +42,65 @@ export function isTrackEnded({ positionMs, durationMs, playing }) {
   return positionMs >= durationMs - PAUSED_AT_END_MS;
 }
 
+// Interval poll adaptif: rapat saat playing (ganti lagu terdeteksi
+// <=500 ms + latensi fetch, bukan menunggu membuka Spotify), lebih
+// rapat lagi menjelang lagu habis / saat snapshot basi / iklan (lagu
+// berikutnya bisa mulai kapan saja), longgar saat pause.
+export function pollIntervalFor({ playing, stale, nonMusic, remainingMs } = {}) {
+  if (stale || nonMusic) return 350;
+  if (playing && Number.isFinite(remainingMs) && remainingMs <= 6000) return 350;
+  if (playing) return 500;
+  return 1000;
+}
+
+// Timer berbasis Web Worker: setTimeout tab background di-throttle
+// browser sampai 1x/menit, worker timer tidak — polling tetap jalan
+// walau tab visualizer tidak terlihat, jadi lirik lagu baru sudah siap
+// saat tab dibuka lagi. Fallback setTimeout biasa bila Worker/Blob
+// tidak tersedia atau gagal dibuat.
+export function createWorkerTimers(env = {}) {
+  const WorkerCtor = env.Worker || (typeof Worker !== 'undefined' ? Worker : null);
+  const BlobCtor = env.Blob || (typeof Blob !== 'undefined' ? Blob : null);
+  const Url = env.URL || (typeof URL !== 'undefined' ? URL : null);
+  const fallback = {
+    setTimeout: env.setTimeout || setTimeout,
+    clearTimeout: env.clearTimeout || clearTimeout,
+    isWorker: false,
+  };
+  if (!WorkerCtor || !BlobCtor || !Url || !Url.createObjectURL) return fallback;
+  try {
+    const code = 'const t=new Map();onmessage=e=>{const d=e.data;' +
+      'if(d.clear){clearTimeout(t.get(d.id));t.delete(d.id);return;}' +
+      't.set(d.id,setTimeout(()=>{t.delete(d.id);postMessage({id:d.id});},d.delay));};';
+    const url = Url.createObjectURL(new BlobCtor([code], { type: 'text/javascript' }));
+    const worker = new WorkerCtor(url);
+    const callbacks = new Map();
+    let nextId = 1;
+    worker.onmessage = (e) => {
+      const cb = callbacks.get(e.data && e.data.id);
+      if (cb) { callbacks.delete(e.data.id); cb(); }
+    };
+    return {
+      isWorker: true,
+      setTimeout(fn, ms) {
+        const id = nextId++;
+        callbacks.set(id, fn);
+        worker.postMessage({ id, delay: ms });
+        return id;
+      },
+      clearTimeout(id) {
+        if (callbacks.delete(id)) worker.postMessage({ id, clear: true });
+      },
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 // Penjadwal poll anti tumpang-tindih. pollFn boleh async dan boleh
 // melempar; jadwal berikutnya selalu dipasang setelah poll selesai,
 // jadi satu poll yang lambat/gagal tidak menghentikan polling.
+// intervalMs boleh fungsi (dinamis mengikuti keadaan playback).
 export function createPoller(pollFn, intervalMs, timers = {}) {
   const setT = timers.setTimeout || setTimeout;
   const clearT = timers.clearTimeout || clearTimeout;
@@ -68,8 +124,9 @@ export function createPoller(pollFn, intervalMs, timers = {}) {
         pendingNow = false;
         run();
       } else {
-        clearTimeout(timer);
-        timer = setT(run, intervalMs);
+        clearT(timer);
+        const ms = typeof intervalMs === 'function' ? intervalMs() : intervalMs;
+        timer = setT(run, ms);
       }
     }
   }
@@ -81,15 +138,28 @@ export function createPoller(pollFn, intervalMs, timers = {}) {
     // — tidak paralel, jadi respons tidak bisa datang terbalik urutan.
     triggerNow() {
       if (stopped) return;
-      clearTimeout(timer);
+      clearT(timer);
       run();
     },
     stop() {
       stopped = true;
-      clearTimeout(timer);
+      clearT(timer);
     },
     get inFlight() { return inFlight; },
   };
+}
+
+// --- Transisi pergantian lagu (splash) --------------------------------
+// Saat URI berubah, splash judul+artis lagu baru tampil ~1,2 dtk lalu
+// masuk lirik/intro. Splash tidak boleh menunda lirik: bila posisi
+// sudah mencapai/melewati baris pertama (lagu dibuka di tengah, atau
+// intro sangat pendek), splash dipersingkat/dilewati seketika.
+export const SPLASH_MS = 1200;
+export function shouldShowSplash({ nowMs, splashUntilMs, positionMs, firstLineStartMs }) {
+  if (!Number.isFinite(splashUntilMs) || nowMs >= splashUntilMs) return false;
+  if (Number.isFinite(firstLineStartMs) && Number.isFinite(positionMs) &&
+      positionMs >= firstLineStartMs - 150) return false;
+  return true;
 }
 
 export class TrackController {
@@ -169,6 +239,10 @@ export class TrackController {
   // Mengembalikan true bila lagu berganti (URI beda dari yang tampil,
   // termasuk dari keadaan kosong, termasuk saat pause).
   handleSnapshot(snap) {
+    // Iklan / item non-musik (episode, unknown): jangan hapus atau
+    // timpa lagu yang tampil — screen penutup/lirik terakhir tetap,
+    // dan lagu berikutnya sesudah iklan menggantinya lewat URI baru.
+    if (snap && (snap.isAd || snap.nonMusic)) return false;
     if (!snap || !snap.uri) return this.handleNoTrack();
     const changed = !this.currentTrack || this.currentTrack.uri !== snap.uri;
     if (changed) {
