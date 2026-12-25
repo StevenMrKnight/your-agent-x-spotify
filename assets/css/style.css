@@ -75,7 +75,8 @@ body {
   /* Pergantian kata menyilang halus ~240 ms di semua scene:
      kata lama memudar keluar, kata baru masuk easing. */
   transition: color 0.24s ease, background-color 0.24s ease,
-    opacity 0.24s ease, transform 0.24s ease, --wp 0.12s linear;
+    opacity 0.24s ease, transform 0.24s ease, font-size 0.24s ease,
+    --wp 0.12s linear;
 }
 .word.sung { color: var(--ink); }
 .word.active {
@@ -166,6 +167,11 @@ body {
 /* Baris backing-saja: stempelnya yang tampil; vokal utama (teks yang
    sama) disembunyikan supaya tidak dobel, ruangnya tetap tereservasi. */
 .scene.backing-only .main-line,
+.scene.backing-only .marquee-band,
+.scene.backing-only .marquee-strip,
+.scene.backing-only .duet-grid,
+.scene.backing-only .vinyl-ring,
+.scene.backing-only .stiker-collage,
 .scene.backing-only .tier-active,
 .scene.backing-only .inisial-body,
 .scene.backing-only .tunggal-strip,
@@ -406,6 +412,292 @@ body {
 .tier-active .word.sung { color: var(--bg); opacity: 1; }
 .tier-active .word.active { color: var(--bg); opacity: 1; background: var(--accent); }
 .tier-active .word.active::after { display: none; }
+
+/* 9. Marquee Ticker papan bursa */
+.scene-marquee { padding: 4vh 0; overflow: hidden; }
+.marquee-strip {
+  width: max-content;
+  min-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  font-family: ui-monospace, "Courier New", monospace;
+  font-size: clamp(14px, 3vmin, 30px);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: var(--ink);
+  color: var(--bg);
+  border-top: 0.5vmin solid var(--ink);
+  border-bottom: 0.5vmin solid var(--ink);
+  padding: 1vmin 0;
+  animation: marquee-scroll 18s linear infinite;
+}
+.marquee-strip-rev { animation-direction: reverse; }
+@keyframes marquee-scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(-25%); }
+}
+.marquee-band {
+  width: 100%;
+  overflow: hidden;
+  margin: 5vh 0;
+  padding: 3.5vmin 0;
+  border-top: 1vmin solid var(--ink);
+  border-bottom: 1vmin solid var(--ink);
+  background: var(--bg);
+}
+.marquee-track {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+  width: max-content;
+  padding: 0 5vw;
+  font-weight: 900;
+  line-height: 1.1;
+  text-transform: uppercase;
+  transition: transform 0.45s ease;
+}
+.marquee-word { color: var(--soft); padding: 0 0.1em; }
+.marquee-word.sung { color: var(--ink); }
+.marquee-word.active {
+  color: var(--word-accent-ink, #0a0a0a);
+  background: var(--word-accent, var(--accent));
+  box-shadow: 0.4vmin 0.4vmin 0 var(--alt);
+  font-size: 1.18em;
+}
+.marquee-word.active::after { display: none; }
+
+/* 10. Split Duet diagonal */
+.scene-duet { overflow: hidden; }
+.duet-split {
+  position: absolute;
+  inset: 0;
+  background: var(--alt);
+  clip-path: polygon(56% 0, 100% 0, 44% 100%, 0 100%);
+  pointer-events: none;
+}
+.duet-grid {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2.2vmin 5vw;
+  width: min(92vw, 1150px);
+  font-weight: 900;
+  line-height: 1.12;
+  text-transform: uppercase;
+}
+.duet-word {
+  white-space: normal;
+  overflow-wrap: break-word;
+  max-width: 42vw;
+  padding: 0.16em 0.42em;
+  border: 0.45vmin solid var(--ink);
+  box-shadow: 0.8vmin 0.8vmin 0 rgba(0, 0, 0, 0.55);
+  opacity: 0.85;
+}
+.duet-kiri {
+  justify-self: start;
+  background: var(--ink);
+  color: var(--bg);
+  transform: rotate(-2deg);
+}
+.duet-kanan {
+  justify-self: end;
+  background: var(--accent);
+  color: var(--accent-ink);
+  transform: rotate(2deg);
+}
+.duet-word.sung { opacity: 1; }
+.duet-word.active {
+  opacity: 1;
+  z-index: 2;
+  color: var(--word-accent-ink, #0a0a0a);
+  background: var(--word-accent, var(--accent));
+  transform: translateY(-0.07em) rotate(0deg);
+  box-shadow: 1.2vmin 1.2vmin 0 rgba(0, 0, 0, 0.65);
+}
+.duet-word.active::after { display: none; }
+@media (max-width: 640px) {
+  .duet-grid { gap: 1.8vmin 3vw; }
+  .duet-word { max-width: 44vw; }
+}
+
+/* 11. Vinyl Spin piringan berputar */
+.scene-vinyl {
+  --vinyl-r: 33vmin;
+  overflow: hidden;
+  justify-content: flex-end;
+}
+.vinyl-disc {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 84vmin;
+  height: 84vmin;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: repeating-radial-gradient(circle,
+    #111111 0 1.2vmin, #222222 1.2vmin 2.4vmin);
+  border: 0.6vmin solid var(--ink);
+  box-shadow: 1.4vmin 1.4vmin 0 var(--alt);
+  pointer-events: none;
+}
+.vinyl-disc::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 38vmin;
+  height: 38vmin;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--ink);
+  border: 0.5vmin solid var(--bg);
+}
+.vinyl-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  animation: vinyl-spin 60s linear infinite;
+  pointer-events: none;
+}
+@keyframes vinyl-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.vinyl-word {
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-weight: 900;
+  text-transform: uppercase;
+  color: #bdbdbd;
+  padding: 0 0.14em;
+}
+.vinyl-word.sung { color: #ffffff; }
+.vinyl-word.active {
+  color: var(--word-accent-ink, #0a0a0a);
+  background: var(--word-accent, var(--accent));
+  box-shadow: 0.35vmin 0.35vmin 0 #000000;
+}
+.vinyl-word.active::after { display: none; }
+.vinyl-center {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+  color: var(--bg);
+  text-shadow: none;
+  max-width: 54vmin;
+  text-align: center;
+}
+.vinyl-center.pending { color: var(--bg); opacity: 0.6; }
+.scene-vinyl .backing-stamp { position: relative; z-index: 2; }
+
+/* 12. Typewriter kertas bergaris */
+.scene-typewriter {
+  align-items: stretch;
+  text-align: left;
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(90deg, transparent 7vw,
+      rgba(225, 6, 0, 0.5) 7vw, rgba(225, 6, 0, 0.5) calc(7vw + 3px),
+      transparent calc(7vw + 3px)),
+    repeating-linear-gradient(180deg,
+      transparent 0, transparent calc(4.4vmin - 2px),
+      rgba(20, 20, 20, 0.18) calc(4.4vmin - 2px), rgba(20, 20, 20, 0.18) 4.4vmin);
+}
+.typewriter-line {
+  font-family: ui-monospace, "Courier New", monospace;
+  font-weight: 700;
+  text-transform: none;
+  letter-spacing: 0;
+  line-height: 1.35;
+  max-width: 82vw;
+  margin-left: 6vw;
+}
+.typewriter-word { color: var(--soft); padding: 0 0.08em; }
+.typewriter-word.sung { color: var(--ink); }
+.typewriter-word.active {
+  color: var(--word-accent-ink, #ffffff);
+  background: var(--word-accent, var(--accent));
+  /* Kursor blok berkedip mengikuti kata aktif. */
+  box-shadow: 0.24em 0 0 #141414;
+  animation: typewriter-cursor 0.8s steps(1) infinite;
+}
+.typewriter-word.active::after { display: none; }
+@keyframes typewriter-cursor {
+  0%, 55% { box-shadow: 0.24em 0 0 #141414; }
+  56%, 100% { box-shadow: 0.24em 0 0 transparent; }
+}
+.typewriter-context {
+  font-family: ui-monospace, "Courier New", monospace;
+  text-transform: none;
+  margin-left: 6vw;
+}
+
+/* 13. Outline Ghost */
+.ghost-line { line-height: 1.12; }
+.ghost-word {
+  color: transparent;
+  -webkit-text-stroke: 0.035em var(--ink);
+  padding: 0 0.06em;
+}
+.ghost-word.sung {
+  color: var(--soft);
+  -webkit-text-stroke-color: transparent;
+}
+.ghost-word.active {
+  color: var(--word-accent, var(--accent));
+  -webkit-text-stroke-color: transparent;
+  text-shadow: 0.05em 0.05em 0 var(--alt);
+}
+@supports not (-webkit-text-stroke: 1px black) {
+  .ghost-word { color: var(--soft); }
+}
+
+/* 14. Sticker Collage */
+.stiker-collage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 1.7vmin;
+  max-width: 92vw;
+  font-weight: 900;
+  line-height: 1.12;
+  text-transform: uppercase;
+}
+.stiker-word {
+  white-space: normal;
+  overflow-wrap: break-word;
+  max-width: 86vw;
+  background: var(--stiker-bg, var(--accent));
+  color: var(--stiker-ink, #0a0a0a);
+  border: 0.45vmin solid var(--ink);
+  box-shadow: 0.8vmin 0.8vmin 0 rgba(0, 0, 0, 0.55);
+  padding: 0.16em 0.42em;
+  opacity: 0.85;
+}
+.stiker-word.sung { opacity: 1; }
+.stiker-word.active {
+  opacity: 1;
+  z-index: 2;
+  color: var(--word-accent-ink, #0a0a0a);
+  background: var(--word-accent, var(--accent));
+  box-shadow: 1.2vmin 1.2vmin 0 rgba(0, 0, 0, 0.65);
+  animation: stiker-pop 0.24s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+.stiker-word.active::after { display: none; }
+@keyframes stiker-pop {
+  from { transform: rotate(var(--stiker-rot, 0deg)) scale(1.22); }
+  to { transform: rotate(var(--stiker-rot, 0deg)) scale(1.06); }
+}
 
 /* Interlude/intro hidup: judul, countdown, preview */
 .interlude-tag {
@@ -725,4 +1017,8 @@ body {
   .scene-leaving, .tunggal-leaving { display: none !important; }
   /* Stempel backing tanpa pop/rotasi berlebihan. */
   .backing-stamp, .backing-stamp.stamp-in { transform: none; }
+  /* Scene baru: tanpa putaran vinyl/marquee/kursor berkedip (animasi
+     mati global di atas) dan tanpa miring stiker/duet. Kata vinyl
+     tetap di posisinya mengelilingi lingkaran (transform posisi). */
+  .stiker-word, .duet-word { transform: none !important; }
 }
