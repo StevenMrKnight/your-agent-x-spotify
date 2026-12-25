@@ -18,6 +18,7 @@ import {
   countdownSeconds, countdownBoundaryMs,
   backingRenderInfo, BACKING_STAMP_ROTATE_DEG, BACKING_STAMP_POP_MS,
   heldStretch, heldStretchMarginEm, HELD_STRETCH_CAP,
+  duetSide, marqueeShift, vinylAngles, stickerTransform,
 } from '../assets/js/scenes.js';
 import { readFileSync } from 'node:fs';
 import {
@@ -618,10 +619,18 @@ await (async () => {
   console.log('ok - fetchLyrics judul bersih + skala sped-up');
 })();
 
-check('delapan scene brutalism + palet kontras terbaca', () => {
-  assert.equal(SCENE_NAMES.length, 8);
-  assert.deepEqual(SCENE_NAMES, ['tunggal', 'koran', 'karaoke', 'inisial',
-    'terowongan', 'dinding', 'gradien', 'tumpuk']);
+check('empat belas scene brutalism + palet kontras terbaca', () => {
+  assert.equal(SCENE_NAMES.length, 14);
+  assert.deepEqual(SCENE_NAMES, ['tunggal', 'marquee', 'koran', 'duet',
+    'karaoke', 'vinyl', 'inisial', 'typewriter', 'terowongan', 'ghost',
+    'dinding', 'stiker', 'gradien', 'tumpuk']);
+  // Rotasi per baris adil: 14 baris berurutan = semua scene kebagian,
+  // seed berapa pun.
+  for (const seed of [0, 3, 13]) {
+    const seen = new Set(Array.from({ length: 14 },
+      (_, i) => SCENE_NAMES[(i + seed) % SCENE_NAMES.length]));
+    assert.equal(seen.size, 14);
+  }
   for (const p of PALETTES) {
     assert.ok(p.accents.length >= 3);
     for (const a of p.accents) assert.ok(['#0a0a0a', '#ffffff'].includes(contrastInk(a)));
@@ -1301,7 +1310,7 @@ check('backing: word-sync backing dibuang dari highlight, akhir utama di awal ba
 });
 
 check('backing: render-state stempel pop miring di semua scene', () => {
-  assert.equal(SCENE_NAMES.length, 8);
+  assert.equal(SCENE_NAMES.length, 14);
   assert.equal(BACKING_STAMP_ROTATE_DEG, -6);
   assert.equal(BACKING_STAMP_POP_MS, 220);
   const mixed = backingRenderInfo({ backingText: "I'm back", backingOnly: false, backingStartMs: 12600, startMs: 10000 });
@@ -1333,7 +1342,7 @@ check('backing: render-state stempel pop miring di semua scene', () => {
   // Semua cabang scene memasang stempel; update() mem-pop tepat di
   // backingStartMs (stamp-in), seek mundur menyembunyikan lagi.
   const scenes = readFileSync(new URL('../assets/js/scenes.js', import.meta.url), 'utf8');
-  assert.equal((scenes.match(/const bk = backingEl\(line/g) || []).length, 8);
+  assert.equal((scenes.match(/const bk = backingEl\(line/g) || []).length, 14);
   assert.match(scenes, /posMs >= backing\.startMs/);
   assert.match(scenes, /classList\.toggle\('stamp-in', show\)/);
   assert.doesNotMatch(scenes, /BACKING_OPACITY|backing-line/);
@@ -1438,6 +1447,93 @@ check('stretch ditahan: batas keras, kata pendek lebih sopan', () => {
   const scenes = readFileSync(new URL('../assets/js/scenes.js', import.meta.url), 'utf8');
   assert.match(scenes, /heldStretch\(line\.words\[active\]/);
   assert.doesNotMatch(scenes, /0\.85 \+ 0\.6/);
+});
+
+// --- Enam scene baru (2026-12-25): marquee/duet/vinyl/typewriter/ghost/stiker ---
+check('scene baru: helper murni marquee/duet/vinyl/stiker', () => {
+  // Duet bergantian sisi mengikuti urutan kata.
+  assert.deepEqual([0, 1, 2, 3].map(duetSide),
+    ['kiri', 'kanan', 'kiri', 'kanan']);
+  // Marquee: kata aktif ditengahkan, ujung track tidak lewat tepi.
+  assert.equal(marqueeShift(200, 400, 1000), 0); // track muat: diam
+  assert.equal(marqueeShift(100, 2000, 1000), 0); // awal: tidak geser kanan
+  assert.equal(marqueeShift(1000, 2000, 1000), -500); // tengah persis
+  assert.equal(marqueeShift(1950, 2000, 1000), -1000); // akhir: mentok tepi
+  assert.equal(marqueeShift(NaN, 2000, 1000), 0);
+  // Vinyl: sudut monoton mengelilingi lingkaran, kata panjang busur
+  // lebih lebar, semua dalam satu putaran dari atas.
+  const words = ['a', 'kebahagiaan', 'you', 'too'].map(text => ({ text }));
+  const angles = vinylAngles(words);
+  assert.equal(angles.length, 4);
+  for (let i = 1; i < angles.length; i++) {
+    assert.ok(angles[i] > angles[i - 1], `sudut ${angles}`);
+  }
+  assert.ok(angles[0] > -90 && angles[3] < 270);
+  assert.ok(angles[1] - angles[0] > angles[3] - angles[2],
+    'kata panjang dapat busur lebih lebar');
+  assert.deepEqual(vinylAngles([{ text: 'solo' }]), [90]);
+  // Stiker: deterministik (render ulang sama), rotasi terbatas ±8°,
+  // bervariasi antar kata/baris.
+  for (let i = 0; i < 15; i++) {
+    const t = stickerTransform(i, 7);
+    assert.deepEqual(t, stickerTransform(i, 7));
+    assert.ok(Math.abs(t.rotateDeg) <= 8, `rotasi ${t.rotateDeg}`);
+    assert.ok(Math.abs(t.offsetVmin) <= 0.8);
+  }
+  const rots = new Set(Array.from({ length: 10 },
+    (_, i) => stickerTransform(i, 7).rotateDeg));
+  assert.ok(rots.size >= 6, 'rotasi bervariasi: ' + [...rots].join(','));
+  assert.notDeepEqual(stickerTransform(0, 7), stickerTransform(0, 8));
+});
+
+check('scene baru: render-state + CSS enam scene', () => {
+  const scenes = readFileSync(new URL('../assets/js/scenes.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../assets/css/style.css', import.meta.url), 'utf8');
+  for (const name of ['marquee', 'duet', 'vinyl', 'typewriter', 'ghost', 'stiker']) {
+    assert.match(scenes, new RegExp(`sceneName === '${name}'`), name);
+    assert.match(css, new RegExp(`\\.scene-${name}\\b|\\.${name}-`), name + ' css');
+  }
+  // Marquee: strip berjalan + track bergeser menengahkan kata aktif,
+  // kata aktif membesar berwarna aksen.
+  assert.match(css, /@keyframes marquee-scroll/);
+  assert.match(css, /\.marquee-track \{[^}]*transition: transform 0\.45s/);
+  assert.match(css, /\.marquee-word\.active \{[^}]*font-size: 1\.18em/);
+  assert.match(scenes, /marqueeShift\(s\.offsetLeft/);
+  // Duet: diagonal clip-path, chip kiri/kanan bergantian.
+  assert.match(css, /\.duet-split \{[^}]*clip-path: polygon/);
+  assert.match(css, /\.duet-kiri \{[^}]*justify-self: start/);
+  assert.match(css, /\.duet-kanan \{[^}]*justify-self: end/);
+  assert.match(scenes, /duetSide\(i\)/);
+  // Vinyl: piringan lingkaran, ring berputar lambat, kata aktif di
+  // tengah label (bigWord yang sama dengan tunggal, font lebih kecil).
+  assert.match(css, /\.vinyl-disc \{[^}]*border-radius: 50%/);
+  assert.match(css, /\.vinyl-ring \{[^}]*animation: vinyl-spin 60s linear infinite/);
+  assert.match(css, /\.vinyl-center \{[^}]*translate\(-50%, -50%\)/);
+  assert.match(scenes, /vinylAngles\(line\.words\)/);
+  assert.match(scenes, /sceneName === 'vinyl' \? 13 : 26/);
+  // Typewriter: monospace, kertas bergaris, kursor blok berkedip.
+  assert.match(css, /\.typewriter-line \{[^}]*font-family: ui-monospace/);
+  assert.match(css, /\.scene-typewriter \{[^}]*repeating-linear-gradient/);
+  assert.match(css, /@keyframes typewriter-cursor/);
+  assert.match(css, /\.typewriter-word\.active \{[^}]*animation: typewriter-cursor/);
+  // Ghost: outline kosong, aktif solid terisi aksen.
+  assert.match(css, /\.ghost-word \{[^}]*color: transparent;[^}]*-webkit-text-stroke/);
+  assert.match(css, /\.ghost-word\.active \{[^}]*color: var\(--word-accent/);
+  // Stiker: chip miring deterministik, aktif pop stempel.
+  assert.match(css, /\.stiker-collage \{[^}]*flex-wrap: wrap/);
+  assert.match(css, /@keyframes stiker-pop/);
+  assert.match(css, /\.stiker-word\.active \{[^}]*animation: stiker-pop 0\.24s/);
+  assert.match(scenes, /stickerTransform\(i,/);
+  // Backing-saja menyembunyikan wadah scene baru juga (stempel saja).
+  for (const cls of ['marquee-band', 'duet-grid', 'vinyl-ring', 'stiker-collage']) {
+    assert.match(css, new RegExp(`\\.scene\\.backing-only \\.${cls}`), cls);
+  }
+  // Reduced-motion: animasi mati global + miring stiker/duet dihapus.
+  assert.match(css, /prefers-reduced-motion[\s\S]*\.stiker-word, \.duet-word \{ transform: none !important; \}/);
+  // Highlight persis tetap jalur bersama: wordState + heldStretch cap
+  // tidak disentuh scene baru.
+  assert.match(scenes, /state = wordState\(line, posMs\)/);
+  assert.doesNotMatch(scenes + css, /getUserMedia|microphone/i);
 });
 
 console.log(`\n${passed} uji lulus.`);
