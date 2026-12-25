@@ -11,11 +11,14 @@ import {
   shouldCacheLyrics, lyricsRetryDelayMs, fetchLyrics,
   isDegenerateWordLine, sanitizeWordLines, WORD_HOLD_MARGIN_MS,
   wordHoldMarginMs, tempoSlowness, LYRIC_LEAD_MS, lyricPositionMs,
+  splitBackingVocals, localSingingRates,
 } from '../assets/js/lyrics.js';
 import {
   SCENE_NAMES, PALETTES, paletteFor, contrastInk,
   countdownSeconds, countdownBoundaryMs,
+  backingRenderInfo, BACKING_SIZE_RATIO, BACKING_OPACITY,
 } from '../assets/js/scenes.js';
+import { readFileSync } from 'node:fs';
 import {
   TrackController, createPoller, isTrackEnded, createWorkerTimers,
   pollIntervalFor, shouldShowSplash, SPLASH_MS,
@@ -397,13 +400,13 @@ check('distribusi frasa: kata terakhir ditahan, bukan rata', () => {
   assert.ok(words[1].startOffsetMs < 3397 / 7);
 });
 
-check('fallback jeda normal mengisi ~88%, jeda panjang tidak direntangkan', () => {
+check('fallback bagian lambat mengisi jeda lebih penuh (~93%), jeda panjang tidak direntangkan', () => {
   const lines = prepareLines(parseLrc(
     '[00:24.75] Rindu di dada tak siapa yang tahu\n[00:31.30] Dinda jauh di sana\n[01:06.87] TNT watch me explode\n[01:20.85] I\'m dirty mean and mighty unclean\n',
   ));
   const rindu = lines[0];
   const sung = rindu.sungEndMs - rindu.startMs;
-  assert.ok(sung > 5400 && sung < 6100, `Rindu dinyanyikan ${sung}ms dari jeda 6550ms`);
+  assert.ok(sung > 5800 && sung < 6300, `Rindu dinyanyikan ${sung}ms dari jeda 6550ms`);
   const explode = lines[2];
   const explodeSung = explode.sungEndMs - explode.startMs;
   assert.ok(explodeSung < 5000, `explode tidak direntangkan ke jeda 14 dtk: ${explodeSung}ms`);
@@ -1225,6 +1228,161 @@ await (async () => {
     assert.equal(ctrl.currentLines[0].text, 'Apa kabar Dinda');
     passed++; console.log('ok - lirik tampil segera saat tiba, latensi 300 ms terukur');
   }
-})().then(() => {
-  console.log(`\n${passed} uji lulus.`);
+})();
+
+// --- Suara kedua/backing vocal: kecil redup di bawah vokal utama ---
+check('backing: kurung dinyanyikan dipisah, anotasi bukan backing dibiarkan', () => {
+  // Kasus asli Back In Black.
+  assert.deepEqual(splitBackingVocals("Well, I'm back (I'm back)"), {
+    main: "Well, I'm back", backing: "I'm back", backingOnly: false,
+  });
+  assert.deepEqual(splitBackingVocals('(ooh, ooh)'), {
+    main: '', backing: 'ooh, ooh', backingOnly: true,
+  });
+  // Dua grup backing digabung, vokal utama utuh.
+  const two = splitBackingVocals('(hey) sing it (hey hey) now');
+  assert.equal(two.main, 'sing it now');
+  assert.equal(two.backing, 'hey · hey hey');
+  // Bukan suara dinyanyikan: kredit/versi/penanda ulang/judul.
+  for (const t of [
+    'Song title (feat. Someone)', 'Back In Black (Remastered 2011)',
+    'Live at Wembley (Live)', 'Chorus line (x2)', 'Tahun (2024)',
+  ]) {
+    assert.equal(splitBackingVocals(t).backing, null, t);
+    assert.equal(splitBackingVocals(t).main, t, t);
+  }
+  // Kurung tak seimbang dan tanpa kurung: apa adanya.
+  assert.equal(splitBackingVocals('half (open').backing, null);
+  assert.equal(splitBackingVocals('plain line').backing, null);
 });
+
+check('backing: kata backing tidak ikut timing/highlight utama (fallback)', () => {
+  const lines = prepareLines(parseLrc(
+    "[03:08.05] Well, I'm back (I'm back)\n[03:10.94] Back, well I'm (I'm back)\n[03:14.21] (I'm back)\n[03:16.13] Back (I'm back)"));
+  assert.equal(lines[0].text, "Well, I'm back");
+  assert.equal(lines[0].backingText, "I'm back");
+  assert.deepEqual(lines[0].words.map(w => w.text), ['Well,', "I'm", 'back']);
+  // Highlight tidak pernah mendarat di kata backing.
+  for (let pos = lines[0].startMs; pos < lines[0].sungEndMs; pos += 50) {
+    const idx = activeWordIndex(lines[0], pos);
+    assert.ok(idx < 3, `pos ${pos} idx ${idx}`);
+  }
+  // Baris backing-saja ditandai, kata-katanya tanpa kurung.
+  assert.equal(lines[2].backingOnly, true);
+  assert.equal(lines[2].text, "I'm back");
+  assert.deepEqual(lines[2].words.map(w => w.text), ["I'm", 'back']);
+});
+
+check('backing: word-sync backing dibuang dari highlight, akhir utama di awal backing', () => {
+  const lines = prepareLines([{
+    text: "Well, I'm back (I'm back)", startMs: 10000, endMs: 14000,
+    words: [
+      { text: 'Well,', startMs: 10000 }, { text: "I'm", startMs: 10800 },
+      { text: 'back', startMs: 11400 }, { text: "(I'm", startMs: 12600 },
+      { text: 'back)', startMs: 13200 },
+    ],
+  }, { text: 'next line here', startMs: 15000, endMs: null, words: null }]);
+  assert.deepEqual(lines[0].words.map(w => w.text), ['Well,', "I'm", 'back']);
+  assert.deepEqual(lines[0].words.map(w => w.startMs), [10000, 10800, 11400]);
+  // Kata utama terakhir selesai saat backing mulai (12600), bukan 14000.
+  assert.equal(lines[0].sungEndMs, 12600);
+  assert.equal(lines[0].words[2].endMs, 12600);
+  assert.equal(lines[0].backingText, "I'm back");
+});
+
+check('backing: render-state kecil redup di semua scene, backing-saja mengecil', () => {
+  assert.equal(SCENE_NAMES.length, 8);
+  assert.ok(BACKING_SIZE_RATIO >= 0.35 && BACKING_SIZE_RATIO <= 0.45);
+  assert.equal(BACKING_OPACITY, 0.55);
+  const mixed = backingRenderInfo({ backingText: "I'm back", backingOnly: false });
+  assert.deepEqual(mixed, { show: true, text: "(I'm back)", only: false, mainScale: 1 });
+  const only = backingRenderInfo({ backingText: 'ooh', backingOnly: true });
+  assert.equal(only.show, false); // tanpa elemen ganda
+  assert.equal(only.only, true);
+  assert.ok(only.mainScale >= 0.35 && only.mainScale <= 0.5);
+  assert.equal(backingRenderInfo({ backingText: null }).show, false);
+  // CSS: aliran normal (bukan absolute), redup, ukuran relatif di kotak.
+  const css = readFileSync(new URL('../assets/css/style.css', import.meta.url), 'utf8');
+  const block = css.match(/\.backing-line \{([^}]*)\}/)[1];
+  assert.match(block, /opacity: 0\.55/);
+  assert.doesNotMatch(block, /position: absolute/);
+  assert.match(css, /\.backing-inline \{[^}]*font-size: 0\.4em/);
+  assert.match(css, /\.scene\.backing-only \.main-line/);
+  // Semua cabang scene memasang elemen backing.
+  const scenes = readFileSync(new URL('../assets/js/scenes.js', import.meta.url), 'utf8');
+  assert.equal((scenes.match(/const bk = backingEl\(line/g) || []).length, 8);
+});
+
+// --- Tempo adaptif per bagian (Like a Prayer) ---
+check('tempo lokal: intro lambat vs chorus cepat dalam satu lagu', () => {
+  // Struktur Like a Prayer (audit LRCLIB asli): intro sangat lambat,
+  // chorus jauh lebih cepat. Median global akan mencampur keduanya.
+  const raw = [
+    { startMs: 9113, endMs: 13356, text: 'Life is a mystery' },
+    { startMs: 13870, endMs: 17973, text: 'Everyone must stand alone' },
+    { startMs: 18288, endMs: 23073, text: 'I hear you call my name' },
+    { startMs: 23275, endMs: 30822, text: 'And it feels like home' },
+    { startMs: 37034, endMs: 41174, text: "When you call my name, it's like a little prayer" },
+    { startMs: 42252, endMs: 46452, text: "I'm down on my knees, I wanna take you there" },
+    { startMs: 46452, endMs: 50753, text: 'In the midnight hour, I can feel your power' },
+    { startMs: 50753, endMs: 55164, text: "Just like a prayer, you know I'll take you there" },
+  ];
+  const rates = localSingingRates(raw);
+  assert.ok(rates[0] > rates[6] * 1.3, `intro ${rates[0]} vs chorus ${rates[6]}`);
+  const lines = prepareLines(raw.map(({ endMs, ...l }) => l)); // fallback tanpa rentang asli
+  assert.ok(lines[0].localSlowness > lines[6].localSlowness + 0.2,
+    `slowness intro ${lines[0].localSlowness} vs chorus ${lines[6].localSlowness}`);
+  // Fallback bagian lambat mengisi jeda lebih penuh dari bagian cepat.
+  const fill = (l) => (l.sungEndMs - l.startMs) / (l.nextStartMs - l.startMs);
+  assert.ok(fill(lines[0]) > fill(lines[5]),
+    `fill intro ${fill(lines[0])} vs chorus ${fill(lines[5])}`);
+  // Kata terakhir intro ditahan proporsional lebih lama.
+  const lastFrac = (l) => l.words[l.words.length - 1].durationMs / (l.sungEndMs - l.startMs);
+  assert.ok(lastFrac(lines[3]) > lastFrac(lines[5]),
+    `home frac ${lastFrac(lines[3])} vs chorus ${lastFrac(lines[5])}`);
+  // Interlude tidak memotong sesudah baris lambat "home": jeda 6,1 dtk
+  // ke chorus tetap waiting (dulu langsung interlude >6 dtk).
+  assert.equal(lineState(lines, 30900).phase, 'waiting');
+});
+
+check('tempo lokal: word-sync asli tidak diubah, margin penuh di bagian lambat', () => {
+  const lines = prepareLines([
+    { startMs: 23275, endMs: 30822, text: 'And it feels like home', words: [
+      { text: 'And', startMs: 23275 }, { text: 'it', startMs: 24000 },
+      { text: 'feels', startMs: 24800 }, { text: 'like', startMs: 26000 },
+      { text: 'home', startMs: 27921 },
+    ] },
+    { startMs: 37034, endMs: 41174, text: 'When you call my name', words: [
+      { text: 'When', startMs: 37034 }, { text: 'you', startMs: 37800 },
+      { text: 'call', startMs: 38400 }, { text: 'my', startMs: 39000 },
+      { text: 'name', startMs: 39500 },
+    ] },
+  ]);
+  // Timestamp kata asli persis, home ditahan 2901 ms dan held.
+  assert.equal(lines[0].words[4].startMs, 27921);
+  assert.equal(lines[0].words[4].durationMs, 2901);
+  assert.equal(lines[0].words[4].held, true);
+  // Fill mengikuti durasi tahan sebenarnya: tengah home ~50%.
+  const mid = wordState(lines[0], 27921 + 1450);
+  assert.equal(mid.index, 4);
+  assert.ok(mid.progress > 0.45 && mid.progress < 0.55, `progress ${mid.progress}`);
+  // Margin: kata pendek di bagian lambat margin penuh, cepat 25%.
+  assert.equal(wordHoldMarginMs({ durationMs: 160, localSlowness: 1 }), WORD_HOLD_MARGIN_MS);
+  assert.equal(wordHoldMarginMs({ durationMs: 160, localSlowness: 0 }), 40);
+});
+
+check('tempo lokal regresi: Dinda/Bandung lambat, Back In Black cepat', () => {
+  const dinda = prepareLines(parseLrc(
+    '[00:15.73] Apa kabar Dinda?\n[00:19.16] Lama tak jumpa\n[00:21.05] Rasanya hampir dua purnama\n[00:24.75] Rindu di dada tak siapa yang tahu\n[00:31.30] Dinda jauh di sana, jauh di mata\n'));
+  const bib = prepareLines(parseLrc(
+    '[00:26.76] Back in black, I hit the sack\n[00:29.72] I\'ve been too long, I\'m glad to be back\n[00:32.13] Yes, I\'m let loose from the noose\n[00:34.65] That\'s kept me hanging about\n[00:36.90] I\'m just looking at the sky\n'));
+  assert.ok(dinda[3].localMsPerSyllable > bib[0].localMsPerSyllable,
+    `Dinda ${dinda[3].localMsPerSyllable} vs BIB ${bib[0].localMsPerSyllable}`);
+  assert.ok(dinda[3].localSlowness > bib[0].localSlowness);
+  // Bandung: jeda instrumental 19 dtk tetap interlude (bukan waiting).
+  const bandung = prepareLines(parseLrc(
+    "[00:23.39] P'ristiwa penting di masa laluku\n[00:42.50] Tak hanya sekali, ku merasa mesra\n[00:46.77] Berharap mentari terbit dari barat\n"));
+  assert.equal(lineState(bandung, 33000).phase, 'interlude');
+});
+
+console.log(`\n${passed} uji lulus.`);
