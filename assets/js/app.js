@@ -3,7 +3,7 @@
 // Tanpa mikrofon, tanpa listening, tanpa kontrol lain.
 
 import { SyncClock, CalibrationStore, ClockOffsetEstimator } from './sync.js';
-import { lineState } from './lyrics.js';
+import { lineState, lyricPositionMs, LYRIC_LEAD_MS } from './lyrics.js';
 import {
   TrackController, createPoller, createWorkerTimers, pollIntervalFor,
   SPLASH_MS, shouldShowSplash,
@@ -17,10 +17,10 @@ import {
   getClientId, setClientId, redirectUri,
 } from './spotify.js';
 
-// Tanpa display-lead: posisi lirik = posisi lagu persis. Kata berikutnya
-// tidak boleh muncul sebelum penyanyi benar-benar menyanyikannya — kalau
-// vokal masih menahan "you", highlight menetap di "you", bukan loncat
-// duluan ke "too".
+// Lead lirik kecil +120 ms (LYRIC_LEAD_MS, permintaan pemilik) supaya
+// lirik terasa menyambung dengan suara; margin tahan kata tetap menjaga
+// highlight tidak loncat jauh mendahului kata yang masih ditahan.
+// Countdown intro dan deteksi lagu habis tetap posisi mentah.
 // Poll adaptif (lihat pollIntervalFor): 500 ms saat playing, 350 ms
 // menjelang habis/basi/iklan, 1000 ms saat pause — pergantian lagu
 // terdeteksi tanpa harus membuka/mengaktifkan Spotify dulu.
@@ -135,7 +135,7 @@ function calibrateNow() {
   if (!track || !lines || controller.endedTrack) return;
   const rawPos = clock.positionMs(Date.now());
   const starts = lines.map(l => l.startMs);
-  const offset = calibration.calibrate(track.uri, rawPos, starts);
+  const offset = calibration.calibrate(track.uri, rawPos + LYRIC_LEAD_MS, starts);
   if (offset !== null) {
     cachedCalOffset = { uri: null, value: 0 };
     toast('Sinkron disimpan untuk lagu ini');
@@ -262,7 +262,7 @@ function render() {
     const show = posNow < 12000 && shouldShowSplash({
       nowMs: performance.now(),
       splashUntilMs,
-      positionMs: posNow + calibrationOffset(currentTrack.uri),
+      positionMs: lyricPositionMs(posNow, calibrationOffset(currentTrack.uri)),
       firstLineStartMs: firstStart,
       lyricsReady: lyricsStatus === 'ready',
     });
@@ -308,7 +308,10 @@ function render() {
     return;
   }
 
-  const pos = clock.positionMs(nowMs) + calibrationOffset(currentTrack.uri);
+  const rawPos = clock.positionMs(nowMs);
+  const calOffset = calibrationOffset(currentTrack.uri);
+  // Posisi lirik = mentah + lead 120 ms + kalibrasi per lagu.
+  const pos = lyricPositionMs(rawPos, calOffset);
   const state = lineStateCached(currentLines, pos);
 
   // Intro/interlude/jeda: layar hidup (judul, countdown, preview),
@@ -328,7 +331,8 @@ function render() {
         seed: sceneSeed,
       });
     }
-    updateScene(pos);
+    // Countdown memakai posisi mentah (+kalibrasi), tanpa lead lirik.
+    updateScene(rawPos + calOffset);
     return;
   }
   if (state.phase === 'preview') {
