@@ -611,6 +611,86 @@ export async function fetchLyrics(track, fetchFn = fetch) {
   return selectCandidate(candidates, track.durationMs, { version });
 }
 
+// ---------- suara kedua / backing vocal ----------
+// Di banyak lagu ada dua suara: vokal utama + backing vocal yang di
+// lirik ditulis dalam kurung, mis. Back In Black "Well, I'm back
+// (I'm back)". Pemilik memilih (2026-12-25) suara kedua tetap tampil,
+// tapi kecil dan redup di bawah vokal utama — bukan dihapus, bukan
+// sama besar berebut highlight. Jadi bagian dalam kurung dipisahkan
+// dari baris utama: kata backing tidak ikut timing/highlight utama,
+// dan scene menampilkannya sebagai teks pendamping.
+// Kurung yang BUKAN suara dinyanyikan tidak dipisahkan: anotasi versi/
+// kredit seperti "(feat. X)", "(Remastered 2011)", "(Live)", penanda
+// pengulangan "(x2)", dan kurung tak seimbang dibiarkan apa adanya.
+const NON_VOCAL_PAREN = /^(feat\.?|ft\.?|with|remaster(ed)?|live|acoustic|instrumental|demo|version|edit|mix|remix|sped up|slowed|official|audio|video|lyrics?|guitar|piano|intro|outro|chorus|verse|bridge|repeat|x\s*\d+|\d+\s*x|\d{4})\b/i;
+
+function cleanLyricText(t) {
+  return String(t)
+    .replace(/\s+([,.;:!?…])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[,;]\s*/, '')
+    .replace(/\s*[,;]$/, '');
+}
+
+// Pisahkan teks baris menjadi { main, backing, backingOnly }.
+// backing = gabungan isi kurung yang dinyanyikan (tanpa kurungnya),
+// atau null bila tidak ada. Baris yang seluruhnya dalam kurung:
+// main kosong, backingOnly true — scene menampilkannya kecil redup
+// sebagai baris backing.
+export function splitBackingVocals(text) {
+  const raw = String(text ?? '');
+  const groups = [];
+  let main = '';
+  let depth = 0;
+  let current = '';
+  let balanced = true;
+  for (const ch of raw) {
+    if (ch === '(') {
+      if (depth === 0) current = '';
+      else current += ch;
+      depth++;
+    } else if (ch === ')') {
+      if (depth === 0) { balanced = false; break; }
+      depth--;
+      if (depth === 0) groups.push(current);
+      else current += ch;
+    } else if (depth > 0) current += ch;
+    else main += ch;
+  }
+  if (!balanced || depth !== 0 || !groups.length) {
+    return { main: cleanLyricText(raw), backing: null, backingOnly: false };
+  }
+  const vocal = groups.map(g => cleanLyricText(g))
+    .filter(g => g && /[a-zà-ÿ]/i.test(g) && !NON_VOCAL_PAREN.test(g));
+  if (!vocal.length) {
+    return { main: cleanLyricText(raw), backing: null, backingOnly: false };
+  }
+  const mainClean = cleanLyricText(main);
+  return {
+    main: mainClean,
+    backing: vocal.join(' · '),
+    backingOnly: !mainClean,
+  };
+}
+
+// Kata word-sync mana yang termasuk backing: token yang membuka kurung
+// sampai token yang menutupnya. Hanya dipakai bila splitBackingVocals
+// memang menemukan backing, jadi anotasi kurung tidak ikut terbuang.
+function partitionWordSyncWords(words) {
+  const main = [];
+  const backing = [];
+  let depth = 0;
+  for (const w of words) {
+    const opens = (w.text.match(/\(/g) || []).length;
+    const closes = (w.text.match(/\)/g) || []).length;
+    const inBacking = depth > 0 || opens > 0;
+    (inBacking ? backing : main).push(w);
+    depth = Math.max(0, depth + opens - closes);
+  }
+  return { main, backing };
+}
+
 // ---------- timing kata fallback (sadar frasa) ----------
 
 export function countSyllables(word) {
@@ -643,6 +723,63 @@ export function isLongVowelWord(token) {
 export function tempoSlowness(msPerSyllable) {
   if (!Number.isFinite(msPerSyllable)) return 0.5;
   return Math.max(0, Math.min(1, (msPerSyllable - 220) / (650 - 220)));
+}
+
+// Laju nyanyi LOKAL per baris (ms/suku kata) dari jendela baris
+// tetangga +-5, bukan median global lagu: satu lagu bisa punya bagian
+// sangat lambat dan chorus cepat (Like a Prayer: intro ~450-1080
+// ms/suku kata, chorus ~300-390). Median global mengaburkan bedanya,
+// jadi distribusi fallback/margin/interlude memakai laju bagian ini.
+// Sampel per baris: rentang nyanyi sebenarnya (word-sync endMs) bila
+// ada, selain itu jeda ke baris berikutnya. Median berbobot jarak
+// (baris dekat lebih berpengaruh) supaya transisi bagian terasa di
+// tempat yang benar, bukan lima baris terlambat.
+export const LOCAL_TEMPO_WINDOW = 5;
+function lineRateSample(line, nextLine) {
+  const mainText = splitBackingVocals(line.text).main || line.text;
+  const syl = mainText.split(/\s+/).filter(Boolean)
+    .reduce((a, w) => a + countSyllables(w), 0);
+  if (!syl) return null;
+  let span = null;
+  if (Number.isFinite(line.endMs) && line.endMs > line.startMs) {
+    span = line.endMs - line.startMs;
+  } else if (nextLine) {
+    const gap = nextLine.startMs - line.startMs;
+    if (gap > 800 && gap <= 8000) span = gap;
+  }
+  if (!span) return null;
+  const rate = span / syl;
+  return rate >= 120 && rate <= 1500 ? rate : null;
+}
+export function localSingingRates(rawLines) {
+  const lines = (rawLines || []).filter(l => l.text);
+  const samples = lines.map((l, i) => lineRateSample(l, lines[i + 1] || null));
+  const valid = samples.filter(r => r !== null);
+  const global = valid.length ? median(valid) : 380;
+  const medians = lines.map((_, i) => {
+    const windowed = [];
+    for (let j = Math.max(0, i - LOCAL_TEMPO_WINDOW);
+         j <= Math.min(lines.length - 1, i + LOCAL_TEMPO_WINDOW); j++) {
+      if (samples[j] === null) continue;
+      windowed.push({ rate: samples[j], weight: LOCAL_TEMPO_WINDOW + 1 - Math.abs(j - i) });
+    }
+    if (!windowed.length) return Math.max(180, Math.min(900, global));
+    windowed.sort((a, b) => a.rate - b.rate);
+    const half = windowed.reduce((a, x) => a + x.weight, 0) / 2;
+    let acc = 0;
+    for (const x of windowed) {
+      acc += x.weight;
+      if (acc >= half) return Math.max(180, Math.min(900, x.rate));
+    }
+    return Math.max(180, Math.min(900, windowed[windowed.length - 1].rate));
+  });
+  // Haluskan antarbaris: median jendela melompat kasar di perbatasan
+  // bagian (684 -> 456); rata-rata tetangga membuatnya gradual.
+  return medians.map((r, i) => {
+    const prev = medians[i - 1] ?? r;
+    const next = medians[i + 1] ?? r;
+    return (prev + 2 * r + next) / 4;
+  });
 }
 
 // Distribusikan kata dalam durasi nyanyi, adaptif tempo lagu:
@@ -682,7 +819,8 @@ export function distributeWords(text, sungDurMs, opts = {}) {
 
 // Siapkan baris final: sungEndMs + timing kata absolut.
 // - Word-sync: pakai timestamp kata asli.
-// - Fallback jeda <=8 dtk: nyanyi mengisi 84-92% jeda mengikuti tempo
+// - Fallback jeda <=8 dtk: nyanyi mengisi 82-95% jeda mengikuti tempo
+//   LOKAL bagian itu (jendela +-5 baris)
 //   lagu (lambat mengisi lebih penuh supaya highlight tidak selesai jauh
 //   sebelum penyanyinya; cepat menyisakan napas supaya tidak tertinggal
 //   mengejar baris berikutnya).
@@ -694,30 +832,59 @@ export function prepareLines(rawLines) {
   const lines = sanitized.filter(l => l.text);
   const endMarkers = sanitized.filter(l => !l.text).map(l => l.startMs);
 
-  // Laju nyanyi median (ms per suku kata) dari baris normal.
+  // Laju nyanyi median (ms per suku kata) dari baris normal. Suku kata
+  // backing tidak dihitung: ia suara kedua, bukan yang diikuti highlight.
   const rates = [];
   lines.forEach((l, i) => {
     const next = lines[i + 1];
     if (!next || l.words) return;
     const gap = next.startMs - l.startMs;
     if (gap > 800 && gap <= 8000) {
-      const syl = l.text.split(/\s+/).reduce((a, w) => a + countSyllables(w), 0);
+      const mainText = splitBackingVocals(l.text).main || l.text;
+      const syl = mainText.split(/\s+/).reduce((a, w) => a + countSyllables(w), 0);
       if (syl > 0) rates.push(gap / syl);
     }
   });
   const rate = Math.max(220, Math.min(650, rates.length ? median(rates) : 380));
-  const slow = tempoSlowness(rate);
+  // Tempo per bagian: laju lokal jendela +-5 baris. Bagian lambat
+  // (intro Like a Prayer) dan chorus cepat dalam lagu yang sama
+  // diperlakukan beda; median global hanya cadangan.
+  const localRates = localSingingRates(lines);
 
   return lines.map((l, i) => {
+    const localRate = localRates[i] ?? rate;
+    const slow = tempoSlowness(localRate);
     const nextStart = lines[i + 1] ? lines[i + 1].startMs : null;
     const gap = nextStart !== null ? nextStart - l.startMs : 4000;
+    // Suara kedua dipisahkan: timing/highlight hanya vokal utama.
+    // Baris backing-saja: kata-katanya tetap disiapkan (highlight
+    // lembut di teks kecil redup), ditandai backingOnly.
+    const split = splitBackingVocals(l.text);
+    const mainText = split.backingOnly ? split.backing : split.main;
     let sungEndMs;
     let words;
+    let backingStartMs = null;
     if (l.words && l.words.length) {
-      words = l.words.map(w => ({ text: w.text, startMs: w.startMs }));
+      let pool = l.words;
+      if (split.backing && !split.backingOnly) {
+        const part = partitionWordSyncWords(l.words);
+        if (part.main.length && part.backing.length) {
+          pool = part.main;
+          backingStartMs = part.backing[0].startMs;
+        }
+      }
+      words = pool.map(w => ({
+        text: split.backingOnly ? w.text.replace(/[()]/g, '') : w.text,
+        startMs: w.startMs,
+      })).filter(w => w.text);
       sungEndMs = l.endMs !== null && l.endMs !== undefined
         ? l.endMs
         : Math.min(l.startMs + gap, words[words.length - 1].startMs + 600);
+      // Kata utama terakhir selesai saat backing mulai, bukan
+      // direntangkan menelan durasi suara kedua.
+      if (backingStartMs !== null && backingStartMs > words[words.length - 1].startMs) {
+        sungEndMs = Math.min(sungEndMs, backingStartMs);
+      }
     } else {
       let sungDur;
       if (l.endMs !== null && l.endMs !== undefined && l.endMs > l.startMs) {
@@ -725,10 +892,10 @@ export function prepareLines(rawLines) {
         // timestamp katanya dibuang): distribusikan kata mengikuti
         // start..end itu, bukan tebakan jeda.
         sungDur = Math.min(l.endMs - l.startMs, nextStart !== null ? gap : Infinity);
-      } else if (gap <= 8000) sungDur = gap * (0.84 + 0.08 * slow);
+      } else if (gap <= 8000) sungDur = gap * (0.82 + 0.13 * slow);
       else {
-        const syl = l.text.split(/\s+/).reduce((a, w) => a + countSyllables(w), 0);
-        sungDur = Math.min(gap, syl * rate);
+        const syl = mainText.split(/\s+/).reduce((a, w) => a + countSyllables(w), 0);
+        sungDur = Math.min(gap, syl * localRate);
       }
       // Baris kosong di LRC = penanda akhir vokal yang sebenarnya.
       const marker = endMarkers.find(m => m > l.startMs && (nextStart === null || m < nextStart));
@@ -742,15 +909,17 @@ export function prepareLines(rawLines) {
       // transisi tidak pernah lebih awal dari estimasi frasanya.
       // Gesernya diskalakan tempo: lagu cepat geser kecil (30 ms maks)
       // supaya highlight tidak tertinggal, lagu lambat sampai 90 ms.
-      const rawWords = distributeWords(l.text, sungDur, { msPerSyllable: rate });
-      const maxShift = 30 + 60 * slow;
-      const shiftFrac = 0.15 + 0.10 * slow;
+      // Hanya kata vokal utama yang didistribusikan; backing tidak
+      // ikut merebut durasi/highlight.
+      const rawWords = distributeWords(mainText, sungDur, { msPerSyllable: localRate });
+      const maxShift = 25 + 75 * slow;
+      const shiftFrac = 0.12 + 0.13 * slow;
       words = rawWords.map((w, wi) => {
         if (wi === 0) return { text: w.text, startMs: l.startMs + w.startOffsetMs };
         const nextOffset = wi + 1 < rawWords.length
           ? rawWords[wi + 1].startOffsetMs : sungDur;
         const shift = Math.min(maxShift, Math.max(0, (nextOffset - w.startOffsetMs) * shiftFrac));
-        return { text: w.text, startMs: l.startMs + w.startOffsetMs + shift };
+        return { text: w.text, startMs: Math.round(l.startMs + w.startOffsetMs + shift) };
       });
     }
     // Tiap kata tahu kapan ia benar-benar selesai: start kata berikutnya,
@@ -765,10 +934,30 @@ export function prepareLines(rawLines) {
         ...w,
         endMs,
         durationMs,
-        held: durationMs > HELD_WORD_MS || (phraseEnd && durationMs > 450),
+        localMsPerSyllable: Math.round(localRate),
+        localSlowness: slow,
+        // Di bagian lambat ambang held lebih rendah: kata 450 ms di
+        // tengah intro lambat memang ditahan; di bagian cepat kata
+        // yang sama cuma kata biasa.
+        held: durationMs > HELD_WORD_MS - 200 * slow ||
+          (phraseEnd && durationMs > 450 - 100 * slow),
       };
     });
-    return { startMs: l.startMs, sungEndMs, text: l.text, words, nextStartMs: nextStart };
+    return {
+      startMs: l.startMs,
+      sungEndMs,
+      // text = vokal utama (konteks/preview/dinding kata tidak
+      // mengulang backing); backingText ditampilkan kecil redup
+      // di bawahnya oleh scene. Baris backing-saja: text = backing.
+      text: mainText,
+      mainText: split.backingOnly ? '' : split.main,
+      backingText: split.backing,
+      backingOnly: split.backingOnly,
+      words,
+      nextStartMs: nextStart,
+      localMsPerSyllable: Math.round(localRate),
+      localSlowness: slow,
+    };
   });
 }
 
@@ -791,7 +980,12 @@ export function lineState(lines, posMs) {
   if (next) {
     const untilNext = next.startMs - posMs;
     if (untilNext <= 2000) return { phase: 'preview', index: idx + 1, prevIndex: idx };
-    if (untilNext > 6000) return { phase: 'interlude', index: idx, nextIndex: idx + 1 };
+    // Bagian lambat tidak dipotong interlude: sesudah baris lambat
+    // selesai (mis. "home" Like a Prayer ditahan ~2,9 dtk lalu jeda
+    // ~6,2 dtk) barisnya tetap menunggu lebih lama; interlude hanya
+    // untuk jeda yang benar-benar instrumental panjang.
+    const slow = Number.isFinite(line.localSlowness) ? line.localSlowness : 0;
+    if (untilNext > 6000 + 4000 * slow) return { phase: 'interlude', index: idx, nextIndex: idx + 1 };
   }
   return { phase: 'waiting', index: idx };
 }
@@ -829,7 +1023,11 @@ export function wordHoldMarginMs(word) {
     ? word.durationMs
     : (Number.isFinite(word.endMs) ? word.endMs - word.startMs : NaN);
   if (!Number.isFinite(dur) || dur <= 0) return 0;
-  return Math.min(WORD_HOLD_MARGIN_MS, dur * 0.25);
+  // Bagian lambat (localSlowness tinggi): margin penuh 70 ms walau
+  // kata berikutnya agak pendek — vokal lambat tidak boleh ditinggal
+  // highlight. Bagian cepat: 25% durasi seperti sebelumnya.
+  const slow = Number.isFinite(word.localSlowness) ? word.localSlowness : 0;
+  return Math.min(WORD_HOLD_MARGIN_MS, dur * (0.25 + 0.35 * slow));
 }
 
 // Kata aktif pindah pada start kata berikutnya + margin diskalakan —
@@ -876,6 +1074,7 @@ export function wordState(line, posMs) {
   return {
     index,
     progress,
+    localSlowness: Number.isFinite(word.localSlowness) ? word.localSlowness : 0,
     held: word.held !== undefined ? word.held : durationMs > HELD_WORD_MS,
     durationMs,
     startMs: word.startMs,

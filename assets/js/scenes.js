@@ -125,6 +125,28 @@ function wordSpans(line, className = 'word') {
   return { frag, spans };
 }
 
+// Suara kedua/backing vocal (pilihan pemilik 2026-12-25): tampil
+// kecil (~40% ukuran vokal utama) dan redup (opacity 0,55) di bawah
+// vokal utama, di semua scene — tidak dihapus, tidak sama besar.
+// Baris backing-saja: baris utamanya sendiri yang mengecil+meredup,
+// tanpa elemen pendamping ganda.
+export const BACKING_SIZE_RATIO = 0.4;
+export const BACKING_OPACITY = 0.55;
+export function backingRenderInfo(line) {
+  if (!line || !line.backingText) {
+    return { show: false, text: null, only: false, mainScale: 1 };
+  }
+  if (line.backingOnly) {
+    return { show: false, text: line.backingText, only: true, mainScale: 0.45 };
+  }
+  return { show: true, text: `(${line.backingText})`, only: false, mainScale: 1 };
+}
+function backingEl(line, extraClass = '') {
+  const info = backingRenderInfo(line);
+  if (!info.show) return null;
+  return el('div', 'backing-line ' + extraClass, info.text);
+}
+
 // Render satu scene untuk satu baris. ctx: { line, prevLine, nextLine,
 // index, seed }. Mengembalikan update(posMs) tanpa rebuild DOM per frame.
 export function renderScene(container, sceneName, ctx) {
@@ -142,6 +164,12 @@ export function renderScene(container, sceneName, ctx) {
   let spans = [];
   let bigWord = null;   // kata raksasa (tunggal)
   let bigLetter = null; // huruf awal raksasa (inisial)
+  // Baris backing-saja tampil kecil redup; baris campuran mendapat
+  // elemen backing pendamping di bawah vokal utama.
+  const backing = backingRenderInfo(line);
+  if (backing.only) root.classList.add('backing-only');
+  const fit = (words, base) =>
+    Math.max(2.6, fitVmin(words, base) * backing.mainScale) + 'vmin';
 
   if (sceneName === 'tunggal') {
     // Satu kata memenuhi layar, berganti snap per kata dinyanyikan.
@@ -152,42 +180,52 @@ export function renderScene(container, sceneName, ctx) {
     strip.appendChild(got.frag);
     spans = got.spans;
     root.appendChild(strip);
+    const bk = backingEl(line);
+    if (bk) root.appendChild(bk);
   } else if (sceneName === 'koran') {
     if (prevLine) root.appendChild(el('div', 'koran-context', prevLine.text));
     const main = el('div', 'main-line koran-line');
-    main.style.fontSize = fitVmin(line.words, 9.5) + 'vmin';
+    main.style.fontSize = fit(line.words, 9.5);
     const got = wordSpans(line, 'word koran-word');
     main.appendChild(got.frag);
     spans = got.spans;
     root.appendChild(main);
+    const bk = backingEl(line, 'backing-koran');
+    if (bk) root.appendChild(bk);
     if (nextLine) root.appendChild(el('div', 'koran-context', nextLine.text));
   } else if (sceneName === 'karaoke') {
     if (prevLine) root.appendChild(el('div', 'context-line prev', prevLine.text));
     const main = el('div', 'main-line');
-    main.style.fontSize = fitVmin(line.words, 10.5) + 'vmin';
+    main.style.fontSize = fit(line.words, 10.5);
     const got = wordSpans(line);
     main.appendChild(got.frag);
     spans = got.spans;
     root.appendChild(main);
+    const bk = backingEl(line);
+    if (bk) root.appendChild(bk);
     if (nextLine) root.appendChild(el('div', 'context-line next', nextLine.text));
   } else if (sceneName === 'inisial') {
     bigLetter = el('div', 'inisial-letter', (line.words[0]?.text || '•')[0].toUpperCase());
     root.appendChild(bigLetter);
     const body = el('div', 'inisial-body');
-    body.style.fontSize = fitVmin(line.words, 8) + 'vmin';
+    body.style.fontSize = fit(line.words, 8);
     const got = wordSpans(line);
     body.appendChild(got.frag);
     spans = got.spans;
+    const bk = backingEl(line, 'backing-inline');
+    if (bk) body.appendChild(bk);
     root.appendChild(body);
   } else if (sceneName === 'terowongan') {
     const tunnel = el('div', 'tunnel');
     for (let i = 0; i < 6; i++) tunnel.appendChild(el('div', 'tunnel-ring'));
     root.appendChild(tunnel);
     const main = el('div', 'main-line tunnel-line');
-    main.style.fontSize = fitVmin(line.words, 9) + 'vmin';
+    main.style.fontSize = fit(line.words, 9);
     const got = wordSpans(line);
     main.appendChild(got.frag);
     spans = got.spans;
+    const bk = backingEl(line, 'backing-inline');
+    if (bk) main.appendChild(bk);
     root.appendChild(main);
   } else if (sceneName === 'dinding') {
     const wall = el('div', 'word-wall');
@@ -195,27 +233,33 @@ export function renderScene(container, sceneName, ctx) {
     wall.textContent = (line.text + ' ').repeat(14);
     root.appendChild(wall);
     const main = el('div', 'main-line dinding-line');
-    main.style.fontSize = fitVmin(line.words, 10) + 'vmin';
+    main.style.fontSize = fit(line.words, 10);
     const got = wordSpans(line);
     main.appendChild(got.frag);
     spans = got.spans;
+    const bk = backingEl(line, 'backing-inline');
+    if (bk) main.appendChild(bk);
     root.appendChild(main);
   } else if (sceneName === 'gradien') {
     const main = el('div', 'main-line gradien-line');
-    main.style.fontSize = fitVmin(line.words, 11) + 'vmin';
+    main.style.fontSize = fit(line.words, 11);
     const got = wordSpans(line, 'word gradien-word');
     main.appendChild(got.frag);
     spans = got.spans;
     root.appendChild(main);
+    const bk = backingEl(line);
+    if (bk) root.appendChild(bk);
     if (nextLine) root.appendChild(el('div', 'context-line next', nextLine.text));
   } else { // tumpuk
     const stack = el('div', 'tier-stack');
     if (prevLine) stack.appendChild(el('div', 'tier tier-prev', prevLine.text));
     const tier = el('div', 'tier tier-active');
-    tier.style.fontSize = fitVmin(line.words, 8.5) + 'vmin';
+    tier.style.fontSize = fit(line.words, 8.5);
     const got = wordSpans(line);
     tier.appendChild(got.frag);
     spans = got.spans;
+    const bk = backingEl(line, 'backing-inline');
+    if (bk) tier.appendChild(bk);
     stack.appendChild(tier);
     if (nextLine) stack.appendChild(el('div', 'tier tier-next', nextLine.text));
     root.appendChild(stack);
@@ -242,6 +286,7 @@ export function renderScene(container, sceneName, ctx) {
         index: cached.index,
         progress: Math.max(0, Math.min(0.985, raw)),
         held: cached.held,
+        localSlowness: cached.localSlowness || 0,
       };
     } else {
       state = wordState(line, posMs);
@@ -251,6 +296,7 @@ export function renderScene(container, sceneName, ctx) {
             startMs: state.startMs,
             endMs: state.endMs,
             held: state.held,
+            localSlowness: state.localSlowness || 0,
             durationMs: Math.max(1, state.durationMs),
           }
         : null;
@@ -295,7 +341,7 @@ export function renderScene(container, sceneName, ctx) {
           bigInner = wordSpan(w, 'tunggal-inner');
           bigTail = bigInner.querySelector('.held-tail');
           bigWord.appendChild(bigInner);
-          bigWord.style.fontSize = fitVmin([w], 26) + 'vmin';
+          bigWord.style.fontSize = fit([w], 26);
         }
         bigWord.classList.toggle('held', active >= 0 && state.held);
         bigWord.classList.toggle('pending', active < 0);
@@ -315,7 +361,8 @@ export function renderScene(container, sceneName, ctx) {
       const bucket = Math.round(state.progress * 200);
       if (bucket === lastBucket) return;
       lastBucket = bucket;
-      const stretch = state.held ? 1 + state.progress * 1.15 : 1;
+      const stretch = state.held
+        ? 1 + state.progress * (0.85 + 0.6 * (state.localSlowness || 0)) : 1;
       const wp = (state.progress * 100).toFixed(1) + '%';
       const tf = stretch > 1 ? `scaleX(${stretch.toFixed(2)})` : '';
       if (spans[active]) {
